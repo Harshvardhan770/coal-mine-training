@@ -3494,6 +3494,8 @@ public class MineSimulationManager : MonoBehaviour
         Vibrate();
         ShowToast("METHANE ALARM  -  CH4 > 1.25 %  -  CO RISING", 3.5f, UIRed);
         SetObjective("TOXIC GAS + BLACKOUT! Tap WEAR MASK now - or walk to the green SELF-RESCUER CACHE - before your air runs out.");
+        SmokeMazeController smokeMaze = GetComponent<SmokeMazeController>();
+        if (smokeMaze != null) smokeMaze.StartSmokeEvacuation();
         ShowToast("TAP  WEAR MASK  (bottom-right)", 4f, UIGreen);
     }
 
