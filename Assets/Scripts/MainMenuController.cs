@@ -1,5 +1,5 @@
 // =====================================================================
-//  MainMenuController.cs  -  CoalMineVR Mine Dispatch Console (v3)
+//  MainMenuController.cs  -  CoalMineVR Mine Dispatch Console (v4)
 //  VIT Pune | CSE (AI & ML) | Guide: Prof. Kalyani Ghuge
 //
 //  Engine : Unity 6 (6000.5.x) + URP 17.5 | Android 10+ (API 29+), IL2CPP, ARM64
@@ -9,37 +9,39 @@
 //  needed. Public entry points are kept: OnStartARMode(),
 //  OnVRModeClicked(), OnCloseVRPopup().
 //
-//  v3 INDUSTRIAL OVERHAUL
-//   - No personal trainee name anywhere. The header is now a real
-//     dispatch console: "MINE DISPATCH CONSOLE" + a neutral operator
-//     badge ("SYSTEM STATUS: ONLINE", "OPR  EMP-1042") and a live clock.
-//   - Dark brushed-metal plate styling generated procedurally (no image
-//     assets): milled steel panels, hairline machined edges, rivet heads,
-//     safety-yellow (#FCC721) accents and hazard stripes.
-//   - One coherent type scale (FsDisplay .. FsMicro) so every label is
-//     comfortably readable on a portrait phone, with tight auto-size
-//     ranges so nothing ever collapses to unreadable or wraps awkwardly.
-//   - Module cards stretch to fill the available height (LayoutElement
-//     flexibleHeight), so tall phones get breathing room instead of a
-//     dead gap at the bottom.
+//  v4 CHANGES
+//   - Deterministic popups: every modal (VR scenario picker, deployment
+//     mode, server config) owns its own coroutine handle and open/closing
+//     state (ModalState). OnCloseVRPopup() closes both VR dialogs without
+//     one animation cancelling the other, so no dialog can stay stuck open.
+//   - Trainee / Operator ID: an editable TMP_InputField in the console's
+//     operator bar, pre-filled from PlayerPrefs "CMVR_TraineeId"
+//     (default "EMP-1042") and written back on every edit. AR mode,
+//     Scenario 01, Scenario 02 and BackendSync all read the same key.
+//   - SERVER CONFIG: a utility button in the header opens a modal where a
+//     trainer can view / edit / reset the backend API URL
+//     (PlayerPrefs "CMVR_BackendUrl", default http://127.0.0.1:3000)
+//     on the device, no APK rebuild needed.
+//   - VR Disaster Drills card now describes BOTH live drills: Scenario 01
+//     (roof fall, toxic gas & blackout smoke maze) and Scenario 02
+//     (controlled blasting & misfire protocol).
+//   - Shared "Mine Dispatch & Underground Telemetry" design language:
+//     matte graphite chassis (#0D0F12), machined bevel (#2A313D), safety
+//     amber (#FCC721), hazard crimson (#EB4D4B), emergency green (#2ED573)
+//     and telemetry cyan (#38BDF8). 110-unit (48 dp) minimum touch targets,
+//     0.96x press-down spring on every button, safe-area aware layout.
+//   - Every runtime Texture2D AND Sprite is destroyed in OnDestroy().
 //
 //  UNCHANGED ARCHITECTURE
-//   - Anchor/layout based (no hard-coded pixel positions); follows
-//     Screen.safeArea (punch-hole, gesture bar)
+//   - Anchor/layout based; follows Screen.safeArea (punch-hole, gesture bar)
 //   - Background photo (assign in Inspector, or it reuses the sprite
 //     already in the scene), with a dark readability shade
-//   - Module cards: AR Equipment Inspection, VR Disaster Drills
-//   - VR scenario picker modal; scenes missing from Build Profiles are
-//     shown as unavailable instead of silently loading the wrong one
-//   - Deployment mode dialog for the VR drill: "START WITHOUT MARKER"
-//     (classic spawn in front of the player) or "START WITH AR MARKER"
-//     (ARCore image-tracking anchors the mine to a printed marker so the
-//     trainee physically walks the tunnel). The choice is handed to the
-//     VRMode scene with PlayerPrefs "CMVR_UseMarker" (0 / 1), which is
-//     read by MineSimulationManager.
+//   - VR scenario picker; scenes missing from Build Profiles are shown as
+//     unavailable instead of silently loading the wrong one
+//   - Deployment mode dialog for Scenario 01: "START WITHOUT MARKER" or
+//     "START WITH AR MARKER", handed over with PlayerPrefs "CMVR_UseMarker"
 //   - Fade + async scene loading, double-tap protection
-//   - Android back key: closes the modal, otherwise "press again to exit"
-//   - Toast messages, creates an EventSystem if the scene has none
+//   - Android back key: closes the top modal, otherwise "press again to exit"
 //   - Works with the new Input System and the legacy one
 //
 //  All on-screen text is plain ASCII so it renders in the default TMP font.
@@ -63,11 +65,15 @@ public class MainMenuController : MonoBehaviour
     public string consoleTitle = "MINE DISPATCH CONSOLE";
     public string consoleSubtitle = "AR / VR SAFETY TRAINING & ASSESSMENT";
     public string institution = "VIT PUNE  |  CSE (AI & ML)";
-    [Tooltip("Neutral operator / licence ID printed on the console badge.")]
+    [Tooltip("Default Trainee / Operator ID. The live value is edited in the console and stored in PlayerPrefs CMVR_TraineeId.")]
     public string operatorId = "EMP-1042";
     [Tooltip("Shown on the status badge: ONLINE / STANDBY / LOCAL.")]
     public string systemStatus = "ONLINE";
     public string stationName = "SURFACE CONTROL ROOM";
+
+    [Header("Backend")]
+    [Tooltip("Default backend API URL. The live value is edited with SERVER CONFIG and stored in PlayerPrefs CMVR_BackendUrl.")]
+    public string defaultBackendUrl = "http://127.0.0.1:3000";
 
     [Header("Look")]
     [Tooltip("Optional background photo (e.g. MainMenuMineBackground). If empty, the script reuses a sprite named *Background* found in the scene.")]
@@ -82,7 +88,6 @@ public class MainMenuController : MonoBehaviour
 
     // =================================================================
     //  TYPE SCALE  (canvas reference 1080 x 1920 portrait)
-    //  One scale for the whole console: nothing is tiny, nothing shouts.
     // =================================================================
     const float FsDisplay = 48f;   // console title
     const float FsH1      = 34f;   // modal titles / section heads
@@ -92,51 +97,83 @@ public class MainMenuController : MonoBehaviour
     const float FsButton  = 27f;   // button labels
     const float FsBody    = 24f;   // body copy, bullets
     const float FsLabel   = 21f;   // supporting labels
-    const float FsMicro    = 18f;  // tags, footer, chip captions
+    const float FsMicro   = 18f;   // tags, footer, chip captions
 
-    // ---------- palette: graphite + brushed steel + safety yellow #FCC721 ----------
+    // Minimum touch target (48 dp ~ 110 units on the 1080-wide reference canvas).
+    const float TouchMin = 110f;
+
+    // ---------- unified palette: Mine Dispatch & Underground Telemetry ----------
     static readonly Color ColBg        = new Color(0.035f, 0.040f, 0.047f, 1f);
-    static readonly Color ColPlate     = new Color(0.086f, 0.098f, 0.113f, 0.96f);
-    static readonly Color ColPlateDeep = new Color(0.051f, 0.059f, 0.070f, 0.985f);
-    static readonly Color ColPlate2    = new Color(0.125f, 0.141f, 0.161f, 1f);
-    static readonly Color ColEdge      = new Color(1f, 1f, 1f, 0.11f);
-    static readonly Color ColEdgeHi    = new Color(1f, 1f, 1f, 0.20f);
-    static readonly Color ColYellow    = new Color(0.988f, 0.780f, 0.129f, 1f); // #FCC721
+    static readonly Color ColPlate     = new Color(0.051f, 0.059f, 0.071f, 0.94f);  // #0D0F12 @ 94 %
+    static readonly Color ColPlateDeep = new Color(0.051f, 0.059f, 0.071f, 0.96f);  // #0D0F12 @ 96 %
+    static readonly Color ColPlate2    = new Color(0.098f, 0.114f, 0.137f, 1f);
+    static readonly Color ColEdge      = new Color(0.165f, 0.192f, 0.239f, 1f);     // #2A313D machined bevel
+    static readonly Color ColEdgeHi    = new Color(1f, 1f, 1f, 0.16f);
+    static readonly Color ColYellow    = new Color(0.988f, 0.780f, 0.129f, 1f);     // #FCC721 safety amber
     static readonly Color ColYellowDim = new Color(0.62f, 0.47f, 0.07f, 1f);
-    static readonly Color ColBlue      = new Color(0.30f, 0.72f, 1f, 1f);
-    static readonly Color ColBlueDim   = new Color(0.11f, 0.38f, 0.70f, 1f);
+    static readonly Color ColCyan      = new Color(0.220f, 0.741f, 0.973f, 1f);     // #38BDF8 telemetry
+    static readonly Color ColCyanDim   = new Color(0.075f, 0.36f, 0.52f, 1f);
     static readonly Color ColText      = new Color(0.90f, 0.93f, 0.96f, 1f);
     static readonly Color ColMuted     = new Color(0.58f, 0.63f, 0.70f, 1f);
-    static readonly Color ColGreen     = new Color(0.25f, 0.82f, 0.45f, 1f);
-    static readonly Color ColRed       = new Color(0.92f, 0.33f, 0.28f, 1f);
+    static readonly Color ColGreen     = new Color(0.180f, 0.835f, 0.451f, 1f);     // #2ED573 verified / escape
+    static readonly Color ColGreenDim  = new Color(0.10f, 0.48f, 0.27f, 1f);
+    static readonly Color ColRed       = new Color(0.922f, 0.302f, 0.294f, 1f);     // #EB4D4B hazard crimson
+    static readonly Color ColRedDim    = new Color(0.42f, 0.13f, 0.13f, 1f);
+    static readonly Color ColInput     = new Color(0.03f, 0.035f, 0.043f, 0.98f);
+
+    // ---------- PlayerPrefs keys (shared with the drill scenes) ----------
+    const string UseMarkerPrefKey  = "CMVR_UseMarker";    // 1 = with marker, 0 = without (MineSimulationManager)
+    const string TraineeIdPrefKey  = "CMVR_TraineeId";    // AR, Scenario 01, Scenario 02, BackendSync
+    const string BackendUrlPrefKey = "CMVR_BackendUrl";   // BackendSync
+    const string DefaultTraineeId  = "EMP-1042";
+
+    // ---------- modal state: one coroutine handle + state per dialog ----------
+    class ModalState
+    {
+        public string name;
+        public GameObject root;
+        public CanvasGroup group;
+        public RectTransform panel;
+        public Coroutine co;      // this dialog's own animation; never shared
+        public bool isOpen;       // logical state (true while opening / open)
+    }
+
+    // Press-down spring feedback for buttons.
+    class PressFx
+    {
+        public RectTransform rt;
+        public Selectable sel;
+        public bool down;
+        public float k = 1f, v;
+    }
 
     // ---------- runtime refs ----------
     Canvas canvas;
     RectTransform rootRT, safeRT;
     RawImage backgroundPhoto, gridOverlay;
     Image statusDot, introDot;
-    TextMeshProUGUI clockText;
-    GameObject modal;
-    GameObject modeModal;
-    CanvasGroup modalGroup, modeGroup, toastGroup, fadeGroup;
-    RectTransform modalPanel, modePanel;
+    TextMeshProUGUI clockText, operatorBadgeText, footerLeft;
+    ModalState infoModal, modeModal, configModal;
+    CanvasGroup toastGroup, fadeGroup;
+    Image toastEdge;
     TextMeshProUGUI toastText, fadeLabel;
     Button s1Button, s2Button;
     TextMeshProUGUI s1Badge, s2Badge;
+    TMP_InputField traineeField, urlField;
+    TextMeshProUGUI urlStatus;
     readonly List<CanvasGroup> introGroups = new List<CanvasGroup>();
+    readonly List<PressFx> pressFx = new List<PressFx>();
 
     Sprite roundSprite, circleSprite, outlineSprite, ringSprite;
     Texture2D stripeTex, brushedTex, gridTex;
-    Coroutine toastCo, modalCo;
+    Coroutine toastCo;
 
     Rect lastSafe;
     int lastW, lastH;
     bool loading;
     float lastBackTime = -10f;
     float lastClockTick = -10f;
-
-    // PlayerPrefs key shared with MineSimulationManager (1 = with marker, 0 = without).
-    const string UseMarkerPrefKey = "CMVR_UseMarker";
+    string activeTraineeId;
 
     // =================================================================
     //  LIFECYCLE
@@ -145,6 +182,13 @@ public class MainMenuController : MonoBehaviour
     {
         Time.timeScale = 1f; // in case we returned from a paused scene
         if (forcePortrait) Screen.orientation = ScreenOrientation.Portrait;
+
+        string fallbackId = string.IsNullOrEmpty(operatorId) ? DefaultTraineeId : operatorId;
+        activeTraineeId = SanitizeId(PlayerPrefs.GetString(TraineeIdPrefKey, fallbackId));
+        if (string.IsNullOrEmpty(activeTraineeId)) activeTraineeId = fallbackId;
+        operatorId = activeTraineeId;
+        PlayerPrefs.SetString(TraineeIdPrefKey, activeTraineeId);
+        PlayerPrefs.Save();
 
         EnsureEventSystem();
         CaptureOldBackground();
@@ -159,6 +203,7 @@ public class MainMenuController : MonoBehaviour
         gridTex       = MakeGridTexture(64);
 
         BuildConsole();
+        PushBackendString(new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, activeTraineeId);
         StartCoroutine(IntroRoutine());
     }
 
@@ -192,18 +237,29 @@ public class MainMenuController : MonoBehaviour
             clockText.text = System.DateTime.Now.ToString("HH:mm:ss");
         }
 
+        UpdatePressFx(Time.unscaledDeltaTime);
         HandleBackKey();
     }
 
     void OnDestroy()
     {
-        if (roundSprite != null)   Destroy(roundSprite.texture);
-        if (circleSprite != null)  Destroy(circleSprite.texture);
-        if (outlineSprite != null) Destroy(outlineSprite.texture);
-        if (ringSprite != null)    Destroy(ringSprite.texture);
+        DestroySprite(roundSprite);
+        DestroySprite(circleSprite);
+        DestroySprite(outlineSprite);
+        DestroySprite(ringSprite);
+        roundSprite = circleSprite = outlineSprite = ringSprite = null;
         if (stripeTex != null)  Destroy(stripeTex);
         if (brushedTex != null) Destroy(brushedTex);
         if (gridTex != null)    Destroy(gridTex);
+        stripeTex = brushedTex = gridTex = null;
+    }
+
+    static void DestroySprite(Sprite s)
+    {
+        if (s == null) return;
+        Texture2D tex = s.texture;
+        Destroy(s);
+        if (tex != null) Destroy(tex);
     }
 
     // =================================================================
@@ -279,8 +335,10 @@ public class MainMenuController : MonoBehaviour
         BuildContent(safeRT);
         BuildFooter(safeRT);
 
+        // Sibling order = stacking order: scenario < mode < config < toast < fade.
         BuildScenarioModal(rootRT);
         BuildModeModal(rootRT);
+        BuildConfigModal(rootRT);
         BuildToast(rootRT);
         BuildFadeOverlay(rootRT);
     }
@@ -308,7 +366,7 @@ public class MainMenuController : MonoBehaviour
             Fill(gr, 0, 0, 0, 0);
             gridOverlay = gr.gameObject.AddComponent<RawImage>();
             gridOverlay.texture = gridTex;
-            gridOverlay.color = new Color(0.45f, 0.62f, 0.78f, 0.075f);
+            gridOverlay.color = new Color(0.22f, 0.74f, 0.97f, 0.06f);
             gridOverlay.raycastTarget = false;
         }
 
@@ -316,12 +374,14 @@ public class MainMenuController : MonoBehaviour
     }
 
     // -----------------------------------------------------------------
-    //  HEADER: console identity (left) + operator / status badge (right)
+    //  HEADER: console identity (left) + status badge (right)
+    //          + operator bar (Trainee ID field + SERVER CONFIG)
     // -----------------------------------------------------------------
     void BuildHeader(Transform parent)
     {
         RectTransform header = Plate("Header", parent, ColPlate, false, true);
-        TopStrip(header, 20, 20, 12, 208);
+        TopStrip(header, 20, 20, 12, 304);
+        Rivets(header, 12f);
 
         // Safety-yellow command bar down the left edge.
         Image bar = Plain("CommandBar", header, ColYellow);
@@ -335,7 +395,7 @@ public class MainMenuController : MonoBehaviour
                                     TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
         TopStrip(title.rectTransform, 34, 352, 20, 58);
 
-        TextMeshProUGUI sub = Txt(header, consoleSubtitle, FsBody, ColBlue,
+        TextMeshProUGUI sub = Txt(header, consoleSubtitle, FsBody, ColCyan,
                                   TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
         TopStrip(sub.rectTransform, 34, 352, 84, 34);
 
@@ -344,9 +404,10 @@ public class MainMenuController : MonoBehaviour
         TopStrip(inst.rectTransform, 34, 352, 122, 30);
 
         BuildOperatorBadge(header);
+        BuildOperatorBar(header);
     }
 
-    // Neutral, name-free console badge: system state, operator ID, clock.
+    // Neutral, name-free console badge: system state, live operator ID, clock.
     void BuildOperatorBadge(Transform parent)
     {
         RectTransform badge = Plate("OperatorBadge", parent, ColPlate2, false, false);
@@ -367,7 +428,7 @@ public class MainMenuController : MonoBehaviour
                                     TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
         TopStrip(state.rectTransform, 44, 16, 34, 32);
 
-        TextMeshProUGUI clk = Txt(badge, "00:00:00", FsLabel, ColText,
+        TextMeshProUGUI clk = Txt(badge, "00:00:00", FsLabel, ColCyan,
                                   TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
         TopStrip(clk.rectTransform, 160, 18, 36, 30);
         clockText = clk;
@@ -375,13 +436,48 @@ public class MainMenuController : MonoBehaviour
         Image rule = Plain("BadgeRule", badge, ColEdge);
         TopStrip(rule.rectTransform, 20, 18, 74, 2);
 
-        TextMeshProUGUI opr = Txt(badge, "OPR  " + operatorId, FsLabel, ColYellow,
-                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
-        TopStrip(opr.rectTransform, 20, 16, 82, 28);
+        operatorBadgeText = Txt(badge, "OPR  " + activeTraineeId, FsLabel, ColYellow,
+                                TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        TopStrip(operatorBadgeText.rectTransform, 20, 16, 82, 28);
 
         TextMeshProUGUI lic = Txt(badge, "LICENCE  DGMS / TRG", FsMicro, ColMuted,
                                   TextAlignmentOptions.MidlineLeft, FontStyles.Normal, false, true);
         TopStrip(lic.rectTransform, 20, 16, 110, 24);
+    }
+
+    // Operator bar: editable Trainee ID (persisted immediately) + SERVER CONFIG utility.
+    void BuildOperatorBar(Transform parent)
+    {
+        RectTransform barRT = NewRect("OperatorBar", parent);
+        TopStrip(barRT, 22, 22, 158, TouchMin);
+
+        traineeField = MakeInputField(barRT, "TraineeIdField", activeTraineeId, "ENTER TRAINEE ID", FsH2, 196f);
+        RectTransform frt = (RectTransform)traineeField.transform;
+        Fill(frt, 0, 0, 318, 0);
+        traineeField.characterLimit = 16;
+        traineeField.contentType = TMP_InputField.ContentType.Custom;
+        traineeField.lineType = TMP_InputField.LineType.SingleLine;
+        traineeField.inputType = TMP_InputField.InputType.Standard;
+        traineeField.keyboardType = TouchScreenKeyboardType.ASCIICapable;
+        traineeField.characterValidation = TMP_InputField.CharacterValidation.None;
+        traineeField.onValidateInput = ValidateIdChar;
+        traineeField.onValueChanged.AddListener(OnTraineeIdChanged);
+        traineeField.onEndEdit.AddListener(OnTraineeIdCommitted);
+
+        // Static caption inside the field, left of the text area.
+        TextMeshProUGUI cap = Txt(frt, "TRAINEE ID", FsLabel, ColYellow,
+                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        Fixed(cap.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(24, 0), new Vector2(160, 40));
+        Image div = Plain("CaptionRule", frt, ColEdge);
+        Fixed(div.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(184, 0), new Vector2(2, 62));
+
+        Button cfg = MakeButton(barRT, "BtnServerConfig", "SERVER CONFIG", ColCyanDim, OpenConfigModal, FsLabel);
+        RectTransform crt = (RectTransform)cfg.transform;
+        crt.anchorMin = new Vector2(1f, 0f);
+        crt.anchorMax = new Vector2(1f, 1f);
+        crt.pivot = new Vector2(1f, 0.5f);
+        crt.offsetMin = new Vector2(-302f, 0f);
+        crt.offsetMax = new Vector2(0f, 0f);
     }
 
     // -----------------------------------------------------------------
@@ -390,7 +486,7 @@ public class MainMenuController : MonoBehaviour
     void BuildContent(Transform parent)
     {
         RectTransform content = NewRect("Content", parent);
-        Fill(content, 20, 112, 20, 232);
+        Fill(content, 20, 112, 20, 328);
 
         VerticalLayoutGroup vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
         vlg.spacing = 20f;
@@ -416,8 +512,8 @@ public class MainMenuController : MonoBehaviour
                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
         Fill(st.rectTransform, 38, 2, 14, 2);
 
-        TextMeshProUGUI hint = Txt(intro, "Every answer is scored on this device. No network needed.",
-                                   FsBody, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        TextMeshProUGUI hint = Txt(intro, "Every answer is scored on this device. Results sync to the trainer dashboard when online.",
+                                   FsBody, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
         TopStrip(hint.rectTransform, 6, 6, 54, 46);
 
         // ---- module cards ----
@@ -434,11 +530,11 @@ public class MainMenuController : MonoBehaviour
         CanvasGroup vrCard = BuildCard(content, "Card_VR", "MODULE 02  |  VR", "VR DISASTER DRILLS",
             new[]
             {
-                "Roof fall and toxic gas emergency drill",
-                "Blackout escape with oxygen countdown",
-                "Decision-based scoring and results"
+                "<b>Scenario 01:</b> Roof fall, toxic gas & blackout smoke maze",
+                "<b>Scenario 02:</b> Controlled blasting & misfire protocol",
+                "Timed decisions + DGMS competency certificates"
             },
-            "ENTER VR EMERGENCY DRILLS", ColBlue, ColBlueDim, OnVRModeClicked, out vrBtn);
+            "ENTER VR EMERGENCY DRILLS", ColCyan, ColCyanDim, OnVRModeClicked, out vrBtn);
 
         // ---- statistic chips (bottom strip) ----
         RectTransform strip = NewRect("Stats", content);
@@ -452,7 +548,7 @@ public class MainMenuController : MonoBehaviour
         hlg.childForceExpandWidth = true;
         hlg.childForceExpandHeight = true;
         CanvasGroup c1 = BuildChip(strip, "06", "AR INSPECTION ITEMS", ColYellow);
-        CanvasGroup c2 = BuildChip(strip, "05", "DGMS DRILL PHASES", ColBlue);
+        CanvasGroup c2 = BuildChip(strip, "02", "LIVE VR DRILL SCENARIOS", ColCyan);
         CanvasGroup c3 = BuildChip(strip, "ARCORE", "ANDROID 10+ DEVICE", ColGreen);
 
         introGroups.Add(arCard);
@@ -494,15 +590,15 @@ public class MainMenuController : MonoBehaviour
             sb.Append("<color=#FCC721>-</color>  ").Append(bullets[i]);
         }
         TextMeshProUGUI b = Txt(card, sb.ToString(), FsBody, ColText,
-                                TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
-        b.lineSpacing = 16f;
-        Fill(b.rectTransform, 36, 150, 28, 142);
+                                TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
+        b.lineSpacing = 14f;
+        Fill(b.rectTransform, 36, 168, 28, 140);
 
         Image rule = Plain("CardRule", card, ColEdge);
-        BottomStrip(rule.rectTransform, 36, 36, 140, 2);
+        BottomStrip(rule.rectTransform, 36, 36, 156, 2);
 
         btn = MakeButton(card, "Btn_" + name, btnLabel, btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 36, 36, 30, 94);
+        BottomStrip((RectTransform)btn.transform, 36, 36, 30, TouchMin);
         return cg;
     }
 
@@ -530,13 +626,19 @@ public class MainMenuController : MonoBehaviour
         RawImage stripe = NewStripe("FooterStripe", bar, 10);
         TopStrip(stripe.rectTransform, 20, 20, 6, 10);
 
-        TextMeshProUGUI left = Txt(bar, "STATION  " + stationName + "   |   OFFLINE-READY  |  ON-DEVICE RECOGNITION",
-                                   FsMicro, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true, true);
-        Fill(left.rectTransform, 32, 6, 190, 20);
+        footerLeft = Txt(bar, "", FsMicro, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true, true);
+        Fill(footerLeft.rectTransform, 32, 6, 190, 20);
+        RefreshFooter();
 
-        TextMeshProUGUI right = Txt(bar, "BUILD v" + Application.version, FsLabel, ColBlue,
+        TextMeshProUGUI right = Txt(bar, "BUILD v" + Application.version, FsLabel, ColCyan,
                                     TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
         Fixed(right.rectTransform, new Vector2(1, 0.5f), new Vector2(1, 0.5f), new Vector2(-32, -5), new Vector2(180, 36));
+    }
+
+    void RefreshFooter()
+    {
+        if (footerLeft == null) return;
+        footerLeft.text = "STATION  " + stationName + "   |   OFFLINE-READY   |   SYNC  " + HostOf(GetBackendUrl());
     }
 
     // =================================================================
@@ -544,57 +646,35 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildScenarioModal(Transform parent)
     {
-        RectTransform root = NewRect("VRScenarioModal", parent);
-        Fill(root, 0, 0, 0, 0);
-        modal = root.gameObject;
-        modalGroup = modal.AddComponent<CanvasGroup>();
-
-        // dim layer, tap to close
-        Image dim = Plain("Dim", root, new Color(0f, 0f, 0f, 0.80f));
-        Fill(dim.rectTransform, 0, 0, 0, 0);
-        dim.raycastTarget = true;
-        Button dimBtn = dim.gameObject.AddComponent<Button>();
-        dimBtn.transition = Selectable.Transition.None;
-        dimBtn.targetGraphic = dim;
-        dimBtn.onClick.AddListener(CloseModal);
-
-        RectTransform panel = Plate("ModalPanel", root, ColPlateDeep, true, true);
-        modalPanel = panel;
-        modalPanel.anchorMin = new Vector2(0f, 0.5f);
-        modalPanel.anchorMax = new Vector2(1f, 0.5f);
-        modalPanel.offsetMin = new Vector2(32f, -520f);
-        modalPanel.offsetMax = new Vector2(-32f, 520f);
-        Rivets(panel, 16f);
-
-        RawImage stripe = NewStripe("ModalStripe", panel, 12);
-        TopStrip(stripe.rectTransform, 20, 20, 12, 12);
+        infoModal = NewModal("VRScenarioModal", parent, 520f, CloseModal);
+        RectTransform panel = infoModal.panel;
 
         TextMeshProUGUI title = Txt(panel, "SELECT VR HAZARD SCENARIO", FsH1, Color.white,
                                     TextAlignmentOptions.Center, FontStyles.Bold, true, true);
         TopStrip(title.rectTransform, 28, 28, 42, 52);
         TextMeshProUGUI sub = Txt(panel, "Choose a drill. Every decision is scored on this device.",
-                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, false, true);
+                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, true);
         TopStrip(sub.rectTransform, 28, 28, 100, 32);
 
-        BuildScenarioRow(panel, 150, "SCENARIO 01: ROOF FALL & TOXIC GAS",
-            "Roof sounding test, tremor, boulder cave-in, gas alarm, self-rescuer mask and blackout escape maze.",
-            ColYellow, new Color(0.17f, 0.55f, 0.32f, 1f), "SELECT DEPLOYMENT", OpenModeModal, out s1Button, out s1Badge);
+        BuildScenarioRow(panel, 150, "SCENARIO 01: ROOF FALL, TOXIC GAS & SMOKE MAZE",
+            "Roof sounding, tremor and cave-in, methane / CO alarm, self-rescuer donning, then a zero-visibility smoke-maze escape to the shaft cage.",
+            ColYellow, ColGreenDim, "SELECT DEPLOYMENT", OpenModeModal, out s1Button, out s1Badge);
 
-        BuildScenarioRow(panel, 470, "SCENARIO 02: CONTROLLED BLASTING",
-            "Exploder circuit check, siren and clearance radius, key ignition and the misfire lockdown protocol.",
-            ColBlue, ColBlueDim, "START SCENARIO 02", () => LoadScene(blastingSceneName), out s2Button, out s2Badge);
+        BuildScenarioRow(panel, 500, "SCENARIO 02: CONTROLLED BLASTING & MISFIRE",
+            "Galvanometer continuity check, sentry clearance and siren, key ignition, then the misfire short-circuit and statutory waiting-period protocol.",
+            ColCyan, ColCyanDim, "START SCENARIO 02", () => LoadScene(blastingSceneName), out s2Button, out s2Badge);
 
-        Button cancel = MakeButton(panel, "BtnCloseModal", "CANCEL", new Color(0.38f, 0.13f, 0.13f, 1f), CloseModal, FsButton);
-        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, 86);
+        Button cancel = MakeButton(panel, "BtnCloseModal", "CANCEL", ColRedDim, CloseModal, FsButton);
+        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
 
-        modal.SetActive(false);
+        infoModal.root.SetActive(false);
     }
 
     void BuildScenarioRow(Transform parent, float top, string title, string desc, Color accent, Color btnColor,
                           string btnLabel, UnityEngine.Events.UnityAction onClick, out Button btn, out TextMeshProUGUI badge)
     {
         RectTransform box = Plate("Scenario_" + top, parent, ColPlate2, false, false);
-        TopStrip(box, 26, 26, top, 300);
+        TopStrip(box, 26, 26, top, 330);
 
         Image bar = Plain("Accent", box, accent);
         LeftStrip(bar.rectTransform, 0, 7, 18, 18);
@@ -605,12 +685,12 @@ public class MainMenuController : MonoBehaviour
         badge = Txt(box, "", FsMicro, ColGreen, TextAlignmentOptions.MidlineRight, FontStyles.Bold, true, true);
         Fixed(badge.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-22, -18), new Vector2(176, 34));
 
-        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
         d.lineSpacing = 8f;
-        TopStrip(d.rectTransform, 28, 28, 64, 126);
+        TopStrip(d.rectTransform, 28, 28, 64, 116);
 
         btn = MakeButton(box, "Btn_Start", btnLabel, btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 26, 26, 22, 82);
+        BottomStrip((RectTransform)btn.transform, 26, 26, 20, TouchMin);
     }
 
     // =================================================================
@@ -618,60 +698,37 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildModeModal(Transform parent)
     {
-        RectTransform root = NewRect("VRModeModal", parent);
-        Fill(root, 0, 0, 0, 0);
-        modeModal = root.gameObject;
-        modeGroup = modeModal.AddComponent<CanvasGroup>();
-
-        // dim layer, tap to close
-        Image dim = Plain("Dim", root, new Color(0f, 0f, 0f, 0.80f));
-        Fill(dim.rectTransform, 0, 0, 0, 0);
-        dim.raycastTarget = true;
-        Button dimBtn = dim.gameObject.AddComponent<Button>();
-        dimBtn.transition = Selectable.Transition.None;
-        dimBtn.targetGraphic = dim;
-        dimBtn.onClick.AddListener(CloseModeModal);
-
-        RectTransform panel = Plate("ModePanel", root, ColPlateDeep, true, true);
-        modePanel = panel;
-        modePanel.anchorMin = new Vector2(0f, 0.5f);
-        modePanel.anchorMax = new Vector2(1f, 0.5f);
-        modePanel.offsetMin = new Vector2(32f, -470f);
-        modePanel.offsetMax = new Vector2(-32f, 470f);
-        Rivets(panel, 16f);
-
-        RawImage stripe = NewStripe("ModeStripe", panel, 12);
-        TopStrip(stripe.rectTransform, 20, 20, 12, 12);
+        modeModal = NewModal("VRModeModal", parent, 500f, CloseModeModal);
+        RectTransform panel = modeModal.panel;
 
         TextMeshProUGUI title = Txt(panel, "CHOOSE DEPLOYMENT MODE", FsH1, Color.white,
                                     TextAlignmentOptions.Center, FontStyles.Bold, true, true);
         TopStrip(title.rectTransform, 28, 28, 42, 52);
-        TextMeshProUGUI sub = Txt(panel, "Roof-fall drill: spawn in front of you, or anchor the mine to a printed floor marker.",
-                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, false, false);
+        TextMeshProUGUI sub = Txt(panel, "Scenario 01: spawn the mine in front of you, or anchor it to a printed floor marker.",
+                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, false);
         TopStrip(sub.rectTransform, 28, 28, 100, 56);
 
         // Classic: no camera permission, mine spawns in front of the player.
         BuildModeRow(panel, 168, "START WITHOUT MARKER",
             "Classic mode. The mine loads in front of you. Use the joystick or gyroscope to look and move. No camera access needed.",
-            ColBlue, ColBlueDim, StartWithoutMarker);
+            ColCyan, ColCyanDim, StartWithoutMarker);
 
-        // AR: point the phone camera at the printed marker; the trainee
-        // physically walks the tunnel.
-        BuildModeRow(panel, 468, "START WITH AR MARKER",
+        // AR: point the phone camera at the printed marker; the trainee physically walks the tunnel.
+        BuildModeRow(panel, 494, "START WITH AR MARKER",
             "Point the camera at the printed MineAnchorMarker on the floor. The mine is anchored to the marker - walk around to explore the tunnel in your room.",
             ColYellow, new Color(0.52f, 0.40f, 0.09f, 1f), StartWithMarker);
 
-        Button cancel = MakeButton(panel, "BtnCloseModeModal", "CANCEL", new Color(0.38f, 0.13f, 0.13f, 1f), CloseModeModal, FsButton);
-        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, 86);
+        Button cancel = MakeButton(panel, "BtnCloseModeModal", "CANCEL", ColRedDim, CloseModeModal, FsButton);
+        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
 
-        modeModal.SetActive(false);
+        modeModal.root.SetActive(false);
     }
 
     void BuildModeRow(Transform parent, float top, string title, string desc, Color accent, Color btnColor,
                       UnityEngine.Events.UnityAction onClick)
     {
         RectTransform box = Plate("Mode_" + top, parent, ColPlate2, false, false);
-        TopStrip(box, 26, 26, top, 284);
+        TopStrip(box, 26, 26, top, 310);
 
         Image bar = Plain("Accent", box, accent);
         LeftStrip(bar.rectTransform, 0, 7, 18, 18);
@@ -679,12 +736,225 @@ public class MainMenuController : MonoBehaviour
         TextMeshProUGUI t = Txt(box, title, FsH2, accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
         TopStrip(t.rectTransform, 28, 150, 16, 40);
 
-        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
         d.lineSpacing = 8f;
-        TopStrip(d.rectTransform, 28, 28, 62, 112);
+        TopStrip(d.rectTransform, 28, 28, 62, 114);
 
         Button btn = MakeButton(box, "Btn_ModeStart", "START", btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 26, 26, 20, 80);
+        BottomStrip((RectTransform)btn.transform, 26, 26, 20, TouchMin);
+    }
+
+    // =================================================================
+    //  SERVER CONFIG MODAL (backend API URL, stored on the device)
+    // =================================================================
+    void BuildConfigModal(Transform parent)
+    {
+        configModal = NewModal("ServerConfigModal", parent, 430f, CloseConfigModal);
+        RectTransform panel = configModal.panel;
+
+        TextMeshProUGUI title = Txt(panel, "SERVER CONFIG", FsH1, Color.white,
+                                    TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        TopStrip(title.rectTransform, 28, 28, 42, 52);
+        TextMeshProUGUI sub = Txt(panel, "Backend API used by BackendSync to upload drill results to the Trainer Dashboard. Stored on this device - no rebuild needed.",
+                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, false);
+        TopStrip(sub.rectTransform, 40, 40, 100, 64);
+
+        TextMeshProUGUI lbl = Txt(panel, "BACKEND API URL", FsMicro, ColCyan,
+                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        TopStrip(lbl.rectTransform, 40, 40, 186, 26);
+
+        urlField = MakeInputField(panel, "BackendUrlField", GetBackendUrl(), defaultBackendUrl, FsBody, 22f);
+        TopStrip((RectTransform)urlField.transform, 36, 36, 216, TouchMin);
+        urlField.characterLimit = 200;
+        urlField.contentType = TMP_InputField.ContentType.Custom;
+        urlField.lineType = TMP_InputField.LineType.SingleLine;
+        urlField.inputType = TMP_InputField.InputType.Standard;
+        urlField.keyboardType = TouchScreenKeyboardType.URL;
+        urlField.characterValidation = TMP_InputField.CharacterValidation.None;
+        urlField.onValidateInput = (text, index, c) => char.IsWhiteSpace(c) ? '\0' : c;
+
+        urlStatus = Txt(panel, "", FsLabel, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
+        TopStrip(urlStatus.rectTransform, 40, 40, 338, 60);
+
+        RectTransform row = NewRect("ConfigActions", panel);
+        TopStrip(row, 36, 36, 412, TouchMin);
+        HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 18f;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = true;
+        hlg.childForceExpandHeight = true;
+        MakeButton(row, "BtnSaveUrl", "SAVE", ColGreenDim, SaveBackendUrl, FsButton);
+        MakeButton(row, "BtnResetUrl", "RESET DEFAULT", ColPlate2, ResetBackendUrl, FsButton);
+
+        Button cancel = MakeButton(panel, "BtnCloseConfig", "CLOSE", ColRedDim, CloseConfigModal, FsButton);
+        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
+
+        configModal.root.SetActive(false);
+    }
+
+    void RefreshConfigModal()
+    {
+        if (urlField != null) urlField.SetTextWithoutNotify(GetBackendUrl());
+        SetUrlStatus("Saved: " + GetBackendUrl(), ColMuted);
+    }
+
+    void SetUrlStatus(string msg, Color c)
+    {
+        if (urlStatus == null) return;
+        urlStatus.text = msg;
+        urlStatus.color = c;
+    }
+
+    void SaveBackendUrl()
+    {
+        if (urlField == null) return;
+        string url = NormalizeUrl(urlField.text);
+        if (url == null)
+        {
+            SetUrlStatus("Invalid URL. Use http://host:port or https://host (for example " + defaultBackendUrl + ").", ColRed);
+            ShowToast("INVALID SERVER URL", 2f, ColRed);
+            return;
+        }
+        PlayerPrefs.SetString(BackendUrlPrefKey, url);
+        PlayerPrefs.Save();
+        urlField.SetTextWithoutNotify(url);
+        PushBackendString(new[] { "backendUrl", "BackendUrl", "serverUrl", "ServerUrl", "baseUrl", "BaseUrl", "apiUrl", "ApiUrl" }, url);
+        SetUrlStatus("Saved: " + url, ColGreen);
+        RefreshFooter();
+        ShowToast("SERVER SET: " + HostOf(url), 2.2f, ColGreen);
+    }
+
+    void ResetBackendUrl()
+    {
+        if (urlField != null) urlField.SetTextWithoutNotify(defaultBackendUrl);
+        SaveBackendUrl();
+    }
+
+    string GetBackendUrl()
+    {
+        string u = PlayerPrefs.GetString(BackendUrlPrefKey, defaultBackendUrl);
+        return string.IsNullOrEmpty(u) ? defaultBackendUrl : u;
+    }
+
+    // Accepts "host:port" (adds http://), trims trailing slashes, rejects anything that is not http(s).
+    static string NormalizeUrl(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return null;
+        string u = raw.Trim();
+        if (u.Length == 0) return null;
+        if (!u.StartsWith("http://", System.StringComparison.OrdinalIgnoreCase) &&
+            !u.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
+            u = "http://" + u;
+        while (u.EndsWith("/")) u = u.Substring(0, u.Length - 1);
+        System.Uri parsed;
+        if (!System.Uri.TryCreate(u, System.UriKind.Absolute, out parsed)) return null;
+        if (parsed.Scheme != "http" && parsed.Scheme != "https") return null;
+        if (string.IsNullOrEmpty(parsed.Host)) return null;
+        return u;
+    }
+
+    static string HostOf(string url)
+    {
+        System.Uri parsed;
+        if (!string.IsNullOrEmpty(url) && System.Uri.TryCreate(url, System.UriKind.Absolute, out parsed))
+            return parsed.IsDefaultPort ? parsed.Host : parsed.Host + ":" + parsed.Port;
+        return url;
+    }
+
+    // =================================================================
+    //  TRAINEE ID
+    // =================================================================
+    static char ValidateIdChar(string text, int index, char c)
+    {
+        c = char.ToUpperInvariant(c);
+        return (char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.') && c < 128 ? c : '\0';
+    }
+
+    static string SanitizeId(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        foreach (char ch in raw.Trim())
+        {
+            char c = ValidateIdChar(null, 0, ch);
+            if (c != '\0') sb.Append(c);
+            if (sb.Length >= 16) break;
+        }
+        return sb.ToString();
+    }
+
+    // Persist on every keystroke so a scene launch can never use a stale ID.
+    void OnTraineeIdChanged(string value)
+    {
+        string id = SanitizeId(value);
+        if (string.IsNullOrEmpty(id)) return;   // keep the last valid ID while the field is empty
+        activeTraineeId = id;
+        PlayerPrefs.SetString(TraineeIdPrefKey, id);
+        if (operatorBadgeText != null) operatorBadgeText.text = "OPR  " + id;
+    }
+
+    void OnTraineeIdCommitted(string value)
+    {
+        string id = SanitizeId(value);
+        if (string.IsNullOrEmpty(id)) id = string.IsNullOrEmpty(activeTraineeId) ? DefaultTraineeId : activeTraineeId;
+        activeTraineeId = id;
+        operatorId = id;
+        if (traineeField != null && traineeField.text != id) traineeField.SetTextWithoutNotify(id);
+        if (operatorBadgeText != null) operatorBadgeText.text = "OPR  " + id;
+        PlayerPrefs.SetString(TraineeIdPrefKey, id);
+        PlayerPrefs.Save();
+        PushBackendString(new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, id);
+        ShowToast("TRAINEE ID ACTIVE: " + id, 1.8f, ColGreen);
+    }
+
+    void CommitTraineeIdNow()
+    {
+        if (traineeField != null) OnTraineeIdCommittedSilently(traineeField.text);
+    }
+
+    void OnTraineeIdCommittedSilently(string value)
+    {
+        string id = SanitizeId(value);
+        if (string.IsNullOrEmpty(id)) id = string.IsNullOrEmpty(activeTraineeId) ? DefaultTraineeId : activeTraineeId;
+        activeTraineeId = id;
+        operatorId = id;
+        PlayerPrefs.SetString(TraineeIdPrefKey, id);
+        PlayerPrefs.Save();
+        PushBackendString(new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, id);
+    }
+
+    // BackendSync is optional and may live in another scene (DontDestroyOnLoad). Reflection keeps
+    // this menu compiling without it; any matching writable string member receives the value.
+    static void PushBackendString(string[] memberNames, string value)
+    {
+        try
+        {
+            System.Type t = System.Type.GetType("BackendSync");
+            if (t == null) return;
+            const System.Reflection.BindingFlags sf = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            const System.Reflection.BindingFlags inf = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            object inst = null;
+            System.Reflection.PropertyInfo ip = t.GetProperty("Instance", sf);
+            if (ip != null) inst = ip.GetValue(null, null);
+            else
+            {
+                System.Reflection.FieldInfo ifi = t.GetField("Instance", sf);
+                if (ifi != null) inst = ifi.GetValue(null);
+            }
+            if (inst == null) return;
+            foreach (string n in memberNames)
+            {
+                System.Reflection.FieldInfo fi = t.GetField(n, inf);
+                if (fi != null && fi.FieldType == typeof(string) && !fi.IsInitOnly) { fi.SetValue(inst, value); continue; }
+                System.Reflection.PropertyInfo pi = t.GetProperty(n, inf);
+                if (pi != null && pi.PropertyType == typeof(string) && pi.CanWrite) pi.SetValue(inst, value, null);
+            }
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[MainMenu] BackendSync update skipped: " + e.Message);
+        }
     }
 
     // Re-evaluate which scenes can actually be loaded each time the modal opens.
@@ -693,14 +963,13 @@ public class MainMenuController : MonoBehaviour
         bool vrOk = SceneAvailable(vrSceneName);
         bool blastOk = SceneAvailable(blastingSceneName);
 
-        // Scenario 01 opens the mode dialog; its label only changes if the scene is missing.
         SetButton(s1Button, vrOk ? "SELECT DEPLOYMENT" : "SCENE NOT IN BUILD", vrOk);
         s1Badge.text = vrOk ? "AVAILABLE" : "UNAVAILABLE";
         s1Badge.color = vrOk ? ColGreen : ColRed;
 
-        SetButton(s2Button, blastOk ? "START SCENARIO 02" : "IN DEVELOPMENT", blastOk);
-        s2Badge.text = blastOk ? "AVAILABLE" : "PLANNED";
-        s2Badge.color = blastOk ? ColGreen : ColMuted;
+        SetButton(s2Button, blastOk ? "START SCENARIO 02" : "SCENE NOT IN BUILD", blastOk);
+        s2Badge.text = blastOk ? "AVAILABLE" : "UNAVAILABLE";
+        s2Badge.color = blastOk ? ColGreen : ColRed;
     }
 
     void SetButton(Button b, string label, bool enabled)
@@ -716,15 +985,15 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildToast(Transform parent)
     {
-        RectTransform toast = Plate("Toast", parent, new Color(0.08f, 0.10f, 0.12f, 0.97f), false, false);
+        RectTransform toast = Plate("Toast", parent, new Color(0.051f, 0.059f, 0.071f, 0.97f), false, false);
         BottomStrip(toast, 60, 60, 150, 88);
         toastGroup = toast.gameObject.AddComponent<CanvasGroup>();
         toastGroup.alpha = 0f;
         toastGroup.blocksRaycasts = false;
         toastGroup.interactable = false;
 
-        Image edge = Plain("ToastEdge", toast, ColYellow);
-        LeftStrip(edge.rectTransform, 0, 7, 12, 12);
+        toastEdge = Plain("ToastEdge", toast, ColYellow);
+        LeftStrip(toastEdge.rectTransform, 0, 7, 12, 12);
 
         toastText = Txt(toast, "", FsBody, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true, false);
         Fill(toastText.rectTransform, 26, 6, 22, 6);
@@ -745,8 +1014,14 @@ public class MainMenuController : MonoBehaviour
 
     public void ShowToast(string message, float seconds = 2.2f)
     {
+        ShowToast(message, seconds, ColYellow);
+    }
+
+    void ShowToast(string message, float seconds, Color accent)
+    {
         if (toastGroup == null) return;
         if (toastCo != null) StopCoroutine(toastCo);
+        if (toastEdge != null) toastEdge.color = accent;
         toastCo = StartCoroutine(ToastRoutine(message, seconds));
     }
 
@@ -782,6 +1057,7 @@ public class MainMenuController : MonoBehaviour
         OpenModal();
     }
 
+    // Closes BOTH VR dialogs. Each has its own coroutine, so neither close cancels the other.
     public void OnCloseVRPopup()
     {
         CloseModeModal();
@@ -790,33 +1066,38 @@ public class MainMenuController : MonoBehaviour
 
     void OpenModal()
     {
-        if (modal == null || loading) return;
+        if (infoModal == null || loading) return;
         RefreshScenarioButtons();
-        modal.SetActive(true);
-        if (modalCo != null) StopCoroutine(modalCo);
-        modalCo = StartCoroutine(ModalAnim(modalGroup, modalPanel, true));
+        OpenModalState(infoModal);
     }
 
     void CloseModal()
     {
-        if (modal == null || !modal.activeSelf) return;
-        if (modalCo != null) StopCoroutine(modalCo);
-        modalCo = StartCoroutine(ModalAnim(modalGroup, modalPanel, false));
+        CloseModalState(infoModal);
     }
 
     void OpenModeModal()
     {
         if (modeModal == null || loading) return;
-        modeModal.SetActive(true);
-        if (modalCo != null) StopCoroutine(modalCo);
-        modalCo = StartCoroutine(ModalAnim(modeGroup, modePanel, true));
+        OpenModalState(modeModal);
     }
 
     void CloseModeModal()
     {
-        if (modeModal == null || !modeModal.activeSelf) return;
-        if (modalCo != null) StopCoroutine(modalCo);
-        modalCo = StartCoroutine(ModalAnim(modeGroup, modePanel, false));
+        CloseModalState(modeModal);
+    }
+
+    void OpenConfigModal()
+    {
+        if (configModal == null || loading) return;
+        RefreshConfigModal();
+        OpenModalState(configModal);
+    }
+
+    void CloseConfigModal()
+    {
+        if (urlField != null && urlField.isFocused) urlField.DeactivateInputField();
+        CloseModalState(configModal);
     }
 
     void StartWithoutMarker()
@@ -833,29 +1114,83 @@ public class MainMenuController : MonoBehaviour
         LoadScene(vrSceneName);
     }
 
-    IEnumerator ModalAnim(CanvasGroup group, RectTransform panel, bool open)
+    // ---- deterministic modal state machine ----
+    void OpenModalState(ModalState m)
     {
-        float dur = 0.18f;
-        float from = open ? 0f : group.alpha;
+        if (m == null || m.root == null) return;
+        if (m.isOpen && m.root.activeSelf && m.co == null) return;   // already fully open
+        if (m.co != null) { StopCoroutine(m.co); m.co = null; }
+        if (!m.root.activeSelf) m.group.alpha = 0f;
+        m.isOpen = true;
+        m.root.SetActive(true);
+        m.group.blocksRaycasts = true;
+        m.group.interactable = true;
+        m.co = StartCoroutine(ModalAnim(m, true));
+    }
+
+    void CloseModalState(ModalState m)
+    {
+        if (m == null || m.root == null) return;
+        if (!m.isOpen) return;                                       // closed or already closing
+        m.isOpen = false;
+        if (m.co != null) { StopCoroutine(m.co); m.co = null; }
+        if (!m.root.activeSelf) return;
+        // Stop taps immediately; the fade-out is purely visual.
+        m.group.interactable = false;
+        m.group.blocksRaycasts = false;
+        m.co = StartCoroutine(ModalAnim(m, false));
+    }
+
+    IEnumerator ModalAnim(ModalState m, bool open)
+    {
+        const float dur = 0.18f;
+        float from = m.group.alpha;
         float to = open ? 1f : 0f;
-        group.interactable = open;
         for (float t = 0f; t < dur; t += Time.unscaledDeltaTime)
         {
             float k = Mathf.Clamp01(t / dur);
             float e = 1f - (1f - k) * (1f - k);
-            group.alpha = Mathf.Lerp(from, to, e);
+            m.group.alpha = Mathf.Lerp(from, to, e);
             float s = open ? Mathf.Lerp(0.92f, 1f, e) : Mathf.Lerp(1f, 0.96f, e);
-            panel.localScale = new Vector3(s, s, 1f);
+            m.panel.localScale = new Vector3(s, s, 1f);
             yield return null;
         }
-        group.alpha = to;
-        panel.localScale = Vector3.one;
-        if (!open)
-        {
-            // panel's parent is the modal root GameObject (VRScenarioModal or VRModeModal).
-            if (panel != null && panel.parent != null) panel.parent.gameObject.SetActive(false);
-        }
-        modalCo = null;
+        m.group.alpha = to;
+        m.panel.localScale = Vector3.one;
+        if (!open) m.root.SetActive(false);
+        m.co = null;
+    }
+
+    ModalState NewModal(string name, Transform parent, float halfHeight, UnityEngine.Events.UnityAction onDimTap)
+    {
+        RectTransform root = NewRect(name, parent);
+        Fill(root, 0, 0, 0, 0);
+        ModalState m = new ModalState { name = name, root = root.gameObject };
+        m.group = root.gameObject.AddComponent<CanvasGroup>();
+
+        // Dim layer, tap to close.
+        Image dim = Plain("Dim", root, new Color(0f, 0f, 0f, 0.80f));
+        Fill(dim.rectTransform, 0, 0, 0, 0);
+        dim.raycastTarget = true;
+        Button dimBtn = dim.gameObject.AddComponent<Button>();
+        dimBtn.transition = Selectable.Transition.None;
+        dimBtn.targetGraphic = dim;
+        Navigation nav = dimBtn.navigation;
+        nav.mode = Navigation.Mode.None;
+        dimBtn.navigation = nav;
+        dimBtn.onClick.AddListener(onDimTap);
+
+        RectTransform panel = Plate("Panel", root, ColPlateDeep, true, true);
+        panel.anchorMin = new Vector2(0f, 0.5f);
+        panel.anchorMax = new Vector2(1f, 0.5f);
+        panel.offsetMin = new Vector2(32f, -halfHeight);
+        panel.offsetMax = new Vector2(-32f, halfHeight);
+        Rivets(panel, 16f);
+        m.panel = panel;
+
+        RawImage stripe = NewStripe("Stripe", panel, 12);
+        TopStrip(stripe.rectTransform, 20, 20, 12, 12);
+        return m;
     }
 
     bool SceneAvailable(string sceneName)
@@ -869,9 +1204,11 @@ public class MainMenuController : MonoBehaviour
         if (!SceneAvailable(sceneName))
         {
             Debug.LogError("[MainMenu] Scene '" + sceneName + "' is not in Build Profiles.");
-            ShowToast("Scene '" + sceneName + "' is not in Build Profiles.", 3f);
+            ShowToast("Scene '" + sceneName + "' is not in Build Profiles.", 3f, ColRed);
             return;
         }
+        // Every drill reads the same key, so make sure the latest ID is on disk first.
+        CommitTraineeIdNow();
         StartCoroutine(LoadRoutine(sceneName));
     }
 
@@ -889,7 +1226,7 @@ public class MainMenuController : MonoBehaviour
             fadeLabel.text = "";
             yield return FadeGroup(fadeGroup, 0f, 0.2f);
             fadeGroup.blocksRaycasts = false;
-            ShowToast("Could not load '" + sceneName + "'.", 3f);
+            ShowToast("Could not load '" + sceneName + "'.", 3f, ColRed);
             yield break;
         }
         while (!op.isDone) yield return null;
@@ -914,9 +1251,11 @@ public class MainMenuController : MonoBehaviour
     {
         if (!BackPressed() || loading) return;
 
-        // Deployment-mode dialog takes priority, then the scenario picker.
-        if (modeModal != null && modeModal.activeSelf) { CloseModeModal(); return; }
-        if (modal != null && modal.activeSelf) { CloseModal(); return; }
+        // Top-most dialog first: server config, deployment mode, scenario picker.
+        if (configModal != null && configModal.isOpen) { CloseConfigModal(); return; }
+        if (modeModal != null && modeModal.isOpen) { CloseModeModal(); return; }
+        if (infoModal != null && infoModal.isOpen) { CloseModal(); return; }
+        if (traineeField != null && traineeField.isFocused) { traineeField.DeactivateInputField(); return; }
 
         if (Time.unscaledTime - lastBackTime < 2f)
         {
@@ -925,6 +1264,44 @@ public class MainMenuController : MonoBehaviour
         }
         lastBackTime = Time.unscaledTime;
         ShowToast("Press back again to exit");
+    }
+
+    // =================================================================
+    //  PRESS FEEDBACK (0.96x on pointer down, spring back on release)
+    // =================================================================
+    void AttachPressFx(Selectable sel)
+    {
+        PressFx fx = new PressFx { rt = (RectTransform)sel.transform, sel = sel };
+        pressFx.Add(fx);
+        EventTrigger et = sel.gameObject.AddComponent<EventTrigger>();
+        AddTrigger(et, EventTriggerType.PointerDown, _ => { if (fx.sel != null && fx.sel.IsInteractable()) fx.down = true; });
+        AddTrigger(et, EventTriggerType.PointerUp, _ => fx.down = false);
+        AddTrigger(et, EventTriggerType.PointerExit, _ => fx.down = false);
+    }
+
+    static void AddTrigger(EventTrigger et, EventTriggerType type, UnityEngine.Events.UnityAction<BaseEventData> cb)
+    {
+        EventTrigger.Entry e = new EventTrigger.Entry { eventID = type };
+        e.callback.AddListener(cb);
+        et.triggers.Add(e);
+    }
+
+    void UpdatePressFx(float dt)
+    {
+        dt = Mathf.Min(dt, 0.05f);
+        for (int i = pressFx.Count - 1; i >= 0; i--)
+        {
+            PressFx fx = pressFx[i];
+            if (fx.rt == null) { pressFx.RemoveAt(i); continue; }
+            if (!fx.rt.gameObject.activeInHierarchy) { fx.down = false; fx.k = 1f; fx.v = 0f; fx.rt.localScale = Vector3.one; continue; }
+            float target = fx.down ? 0.96f : 1f;
+            // Under-damped spring: crisp press, soft overshoot on release.
+            fx.v += (target - fx.k) * 340f * dt;
+            fx.v *= Mathf.Exp(-20f * dt);
+            fx.k += fx.v * dt;
+            if (!fx.down && Mathf.Abs(fx.k - 1f) < 0.0005f && Mathf.Abs(fx.v) < 0.001f) { fx.k = 1f; fx.v = 0f; }
+            fx.rt.localScale = new Vector3(fx.k, fx.k, 1f);
+        }
     }
 
     // =================================================================
@@ -1054,9 +1431,9 @@ public class MainMenuController : MonoBehaviour
         return img;
     }
 
-    // Dark brushed-metal plate: rounded base + milled grain + machined
-    // hairline edge (+ optional brighter top light-catch). This is the
-    // single building block that gives the console its industrial look.
+    // Matte graphite plate: rounded base + milled grain + machined bevel edge
+    // (+ optional brighter top light-catch). The single building block that
+    // gives the console its industrial look.
     RectTransform Plate(string name, Transform parent, Color baseColor, bool raycast, bool topHighlight)
     {
         Image img = Panel(name, parent, baseColor, raycast);
@@ -1145,7 +1522,7 @@ public class MainMenuController : MonoBehaviour
         ColorBlock cb = btn.colors;
         cb.normalColor = Color.white;
         cb.highlightedColor = new Color(1.0f, 1.0f, 1.0f, 1f);
-        cb.pressedColor = new Color(0.68f, 0.68f, 0.68f, 1f);
+        cb.pressedColor = new Color(0.74f, 0.74f, 0.74f, 1f);
         cb.selectedColor = Color.white;
         cb.disabledColor = new Color(0.42f, 0.42f, 0.42f, 0.70f);
         cb.colorMultiplier = 1f;
@@ -1160,7 +1537,57 @@ public class MainMenuController : MonoBehaviour
 
         TextMeshProUGUI t = Txt(rt, label, fontSize, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
         Fill(t.rectTransform, 16, 6, 16, 6);
+
+        // Minimum touch target: never shorter than 48 dp, whatever the parent layout does.
+        LayoutElement le = rt.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = TouchMin;
+
+        AttachPressFx(btn);
         return btn;
+    }
+
+    // Procedural TMP_InputField (no prefab): plate background, masked text area, placeholder.
+    TMP_InputField MakeInputField(Transform parent, string name, string value, string placeholder, float fontSize, float leftInset)
+    {
+        RectTransform rt = Plate(name, parent, ColInput, true, false);
+        Image bg = rt.GetComponent<Image>();
+
+        RectTransform area = NewRect("Text Area", rt);
+        Fill(area, leftInset, 8, 22, 8);
+        area.gameObject.AddComponent<RectMask2D>();
+
+        TextMeshProUGUI ph = Txt(area, placeholder, fontSize, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Italic, false, true);
+        Fill(ph.rectTransform, 0, 0, 0, 0);
+        ph.overflowMode = TextOverflowModes.Overflow;
+
+        TextMeshProUGUI txt = Txt(area, "", fontSize, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        Fill(txt.rectTransform, 0, 0, 0, 0);
+        txt.overflowMode = TextOverflowModes.Overflow;
+        txt.richText = false;
+
+        TMP_InputField f = rt.gameObject.AddComponent<TMP_InputField>();
+        f.targetGraphic = bg;
+        f.textViewport = area;
+        f.textComponent = txt;
+        f.placeholder = ph;
+        if (txt.font != null) f.fontAsset = txt.font;
+        f.pointSize = fontSize;
+        f.richText = false;
+        f.customCaretColor = true;
+        f.caretColor = ColYellow;
+        f.caretWidth = 3;
+        f.selectionColor = new Color(0.988f, 0.780f, 0.129f, 0.35f);
+        Navigation nav = f.navigation;
+        nav.mode = Navigation.Mode.None;
+        f.navigation = nav;
+        ColorBlock cb = f.colors;
+        cb.normalColor = Color.white;
+        cb.highlightedColor = Color.white;
+        cb.selectedColor = new Color(1f, 0.97f, 0.88f, 1f);
+        cb.pressedColor = new Color(0.85f, 0.85f, 0.85f, 1f);
+        f.colors = cb;
+        f.SetTextWithoutNotify(value ?? "");
+        return f;
     }
 
     // =================================================================
@@ -1215,6 +1642,7 @@ public class MainMenuController : MonoBehaviour
     static Sprite MakeRoundSprite(int size, int radius, int border)
     {
         Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.name = "MenuRound (runtime)";
         tex.wrapMode = TextureWrapMode.Clamp;
         tex.filterMode = FilterMode.Bilinear;
         Color32[] px = new Color32[size * size];
@@ -1238,6 +1666,7 @@ public class MainMenuController : MonoBehaviour
     static Sprite MakeOutlineSprite(int size, int radius, float thickness, int border)
     {
         Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.name = "MenuOutline (runtime)";
         tex.wrapMode = TextureWrapMode.Clamp;
         tex.filterMode = FilterMode.Bilinear;
         Color32[] px = new Color32[size * size];
@@ -1270,15 +1699,14 @@ public class MainMenuController : MonoBehaviour
     }
 
     // Brushed stainless steel: horizontal mill marks, a few long scratches
-    // and a soft top-to-bottom light fall-off. Tiles across X, so panels of
-    // any width get a continuous grain and the gradient spans their height.
+    // and a soft top-to-bottom light fall-off.
     static Texture2D MakeBrushedTexture(int w, int h)
     {
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        tex.name = "MenuBrushed (runtime)";
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Bilinear;
 
-        // One brush value per scan line keeps the marks perfectly horizontal.
         float[] line = new float[h];
         for (int y = 0; y < h; y++)
         {
@@ -1291,7 +1719,6 @@ public class MainMenuController : MonoBehaviour
         Color32[] px = new Color32[w * h];
         for (int y = 0; y < h; y++)
         {
-            // Light catches the top of a vertical plate.
             float grad = Mathf.Lerp(-0.07f, 0.09f, y / (float)(h - 1));
             bool scratch = Hash(1, y, 97) > 0.978f;
             for (int x = 0; x < w; x++)
@@ -1308,11 +1735,11 @@ public class MainMenuController : MonoBehaviour
         return tex;
     }
 
-    // Faint monitoring-dashboard grid: 1 px lines on a 32 px cell, with a
-    // brighter line every 4th cell. Tiles seamlessly.
+    // Faint monitoring-dashboard grid. Tiles seamlessly.
     static Texture2D MakeGridTexture(int n)
     {
         Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+        tex.name = "MenuGrid (runtime)";
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Bilinear;
         Color32[] px = new Color32[n * n];
@@ -1336,10 +1763,11 @@ public class MainMenuController : MonoBehaviour
     {
         const int n = 32;
         Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+        tex.name = "MenuStripes (runtime)";
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Bilinear;
         Color32 yellow = new Color32(252, 199, 33, 255);   // #FCC721
-        Color32 dark = new Color32(20, 23, 28, 255);
+        Color32 dark = new Color32(13, 15, 18, 255);       // #0D0F12
         Color32[] px = new Color32[n * n];
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++)

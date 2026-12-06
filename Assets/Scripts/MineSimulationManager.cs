@@ -7,6 +7,20 @@
 //  Input   : New Input System only (Touchscreen / Pointer / Keyboard / Gyroscope)
 //  Scene   : VRMode (Build index 2) -> returns to MainMenu
 //
+//  v5 CHANGES (Dispatch-console integration pass)
+//   - Phase 3 gating: the blackout SMOKE MAZE (SmokeMazeController) starts only after WEAR MASK
+//     has been donned. While it runs the main O2 HUD is hidden (one air timer, never two);
+//     success unlocks the T-junction + cage, failure is recorded in C4 and ends in Fatal().
+//     StopSmokeEvacuation() is called from Fatal(), ShowDebrief() and OnDestroy().
+//   - Toast queue: "METHANE ALARM" and "TAP WEAR MASK" no longer overwrite each other.
+//   - O2 HUD shows OxyTotal from the first frame (was a hard-coded "25.0 s").
+//   - Trainee ID loaded from PlayerPrefs "CMVR_TraineeId"; scenario code written with results.
+//   - Deprecated Find* calls removed (FindAnyObjectByType / scene-root traversal).
+//   - Every runtime Texture2D, Sprite, Material and AudioClip is destroyed in OnDestroy().
+//   - Unified dispatch palette, 0.96x press spring on all buttons, >= 110-unit touch targets,
+//     DGMS Competency Assessment Certificate with PASS/FAIL stamp, [PASS]/[FAIL] badges and
+//     a cloud/offline sync pill.
+//
 //  ZERO-ASSET ARCHITECTURE
 //  Every mesh, material, texture, light, particle system, sound and UI element in this
 //  drill is generated in code at runtime. Drop this component on an empty GameObject in
@@ -105,7 +119,7 @@ public class MineSimulationManager : MonoBehaviour
     // ---------------------------------------------------------------- AR marker walk-through mode
     // Player-driven: the main menu writes PlayerPrefs "CMVR_UseMarker" = 1 when the trainee
     // chose "START WITH AR MARKER". Everything below is only used in that mode.
-    [Header("AR Marker Mode (used when PlayerPrefs CMVR_UseMarker = 1)")]
+[Header("AR Marker Mode (used when PlayerPrefs CMVR_UseMarker = 1)")]
     [Tooltip("Optional XR Reference Image Library containing an image named MineAnchorMarker. If empty, Resources/MineAnchorMarkerLibrary is tried, then arMarkerTexture.")]
     [SerializeField] private XRReferenceImageLibrary arMarkerLibrary;
     [Tooltip("Fallback: a readable (Read/Write enabled) texture of the printed marker. Used to build a runtime library when no arMarkerLibrary is assigned.")]
@@ -116,6 +130,12 @@ public class MineSimulationManager : MonoBehaviour
     [SerializeField, Range(0.05f, 1f)] private float arMarkerWidthMeters = 0.25f;
     [Tooltip("Uniform world scale applied to MineEnvironment when it is anchored to the marker. 1 = true room scale (walk the tunnel 1:1). Values other than 1 can trigger rigidbody scale warnings on the loose rocks.")]
     [SerializeField, Range(0.2f, 2f)] private float arMineScale = 1f;
+    [Tooltip("Multiplies real-world horizontal walking distance in AR Marker mode (3 = 1 real meter moves 3 virtual meters).")]
+    [SerializeField, Range(1f, 6f)] private float arWalkMultiplier = 3f;
+
+    private Vector3 arWalkOriginLocalPos;
+    private Vector3 arLastWrittenLocalPos; // last pose WE wrote - lets us recognise a fresh raw pose from the driver
+    private bool hasArWalkOrigin;
 
     // ---------------------------------------------------------------- Layout constants (metres)
     private const float DriftStartZ = -10f;
@@ -274,14 +294,36 @@ public class MineSimulationManager : MonoBehaviour
                       clipPass, clipLatch;
 
     // ---------------------------------------------------------------- UI palette
-    private static readonly Color UIPanelBg = new Color(0.055f, 0.06f, 0.068f, 0.9f);
-    private static readonly Color UIPanelSolid = new Color(0.07f, 0.075f, 0.085f, 0.98f);
-    private static readonly Color UILine = new Color(1f, 1f, 1f, 0.09f);
-    private static readonly Color UIAmber = new Color(0.96f, 0.67f, 0.05f);
-    private static readonly Color UIRed = new Color(0.9f, 0.28f, 0.27f);
-    private static readonly Color UIGreen = new Color(0.25f, 0.84f, 0.52f);
-    private static readonly Color UITextCol = new Color(0.93f, 0.94f, 0.95f);
-    private static readonly Color UIMuted = new Color(0.6f, 0.63f, 0.67f);
+    // Unified "Mine Dispatch & Underground Telemetry" palette (shared with MainMenu, SmokeMaze, Blasting).
+    private static readonly Color UIPanelBg = new Color(0.051f, 0.059f, 0.071f, 0.92f);    // #0D0F12 @ 92 %
+    private static readonly Color UIPanelSolid = new Color(0.051f, 0.059f, 0.071f, 0.96f); // #0D0F12 @ 96 %
+    private static readonly Color UILine = new Color(0.165f, 0.192f, 0.239f, 1f);          // #2A313D machined bevel
+    private static readonly Color UIAmber = new Color(0.988f, 0.780f, 0.129f);             // #FCC721 safety amber
+    private static readonly Color UIRed = new Color(0.922f, 0.302f, 0.294f);               // #EB4D4B hazard crimson
+    private static readonly Color UIGreen = new Color(0.180f, 0.835f, 0.451f);             // #2ED573 verified / escape
+    private static readonly Color UICyan = new Color(0.220f, 0.741f, 0.973f);              // #38BDF8 telemetry
+    private static readonly Color UITextCol = new Color(0.90f, 0.93f, 0.96f);
+    private static readonly Color UIMuted = new Color(0.58f, 0.63f, 0.70f);
+
+    // PlayerPrefs keys shared with the Mine Dispatch Console / BackendSync.
+    private const string TraineeIdPrefKey = "CMVR_TraineeId";
+    private const string LastScenarioPrefKey = "CMVR_LastScenario";
+    private const string ScenarioCode = "S01_ROOF_GAS_SMOKE";
+
+    // Every runtime Texture2D / Sprite / Material / AudioClip, destroyed in OnDestroy().
+    private readonly List<UnityEngine.Object> runtimeAssets = new List<UnityEngine.Object>();
+
+    // Toasts raised while another toast is still on screen wait their turn instead of overwriting it.
+    private struct PendingToast { public string text; public float seconds; public Color color; }
+    private readonly Queue<PendingToast> toastQueue = new Queue<PendingToast>();
+
+    // 0.96x press-down spring for every HUD button.
+    private class PressFx { public RectTransform rt; public Selectable sel; public bool down; public float k = 1f, v; }
+    private readonly List<PressFx> pressFx = new List<PressFx>();
+
+    // Scenario 01 smoke-maze integration.
+    private SmokeMazeController smokeMaze;
+    private bool smokeMazeActive, smokeMazeCleared;
 
     // UI references
     private Canvas canvas;
@@ -318,7 +360,9 @@ public class MineSimulationManager : MonoBehaviour
     // Debrief
     private GameObject debriefRoot;
     private TextMeshProUGUI dbStamp, dbOutcome, dbTime, dbDecisions, dbScore, dbO2, dbSync, dbMeta;
-    private Image dbStampFrame;
+    private Image dbStampFrame, dbSyncLed;
+    private RectTransform dbSyncPill;
+    private bool lastSyncCloud;
     private readonly TextMeshProUGUI[] dbRowStatus = new TextMeshProUGUI[TotalDecisions];
     private readonly TextMeshProUGUI[] dbRowNote = new TextMeshProUGUI[TotalDecisions];
     private readonly Image[] dbRowChip = new Image[TotalDecisions];
@@ -329,8 +373,11 @@ public class MineSimulationManager : MonoBehaviour
     // =====================================================================================
     void CleanStraySceneObjects()
     {
-        MineSimulationManager[] allManagers = FindObjectsByType<MineSimulationManager>();
-        for (int i = 0; i < allManagers.Length; i++)
+        // Scene-root traversal (includes inactive objects) - no deprecated Find* API involved.
+        List<MineSimulationManager> allManagers = new List<MineSimulationManager>();
+        foreach (GameObject root in SceneManager.GetActiveScene().GetRootGameObjects())
+            allManagers.AddRange(root.GetComponentsInChildren<MineSimulationManager>(true));
+        for (int i = 0; i < allManagers.Count; i++)
         {
             if (allManagers[i] != this)
             {
@@ -369,10 +416,20 @@ public class MineSimulationManager : MonoBehaviour
     {
         Screen.sleepTimeout = SleepTimeout.NeverSleep;
         Application.targetFrameRate = 60;
+        // The VRMode scene serialises showDebugPanel = 1, so the developer overlay would open
+        // over the drill on every Play. Force the documented default here (scene files are
+        // never modified by this script); F12 re-opens it from the UNITY_EDITOR OnGUI() panel.
+        showDebugPanel = false;
         CleanStraySceneObjects();
 
         // AR marker mode is chosen in the main menu (PlayerPrefs). Default = classic mode.
         arMarkerMode = PlayerPrefs.GetInt(UseMarkerPrefKey, 0) == 1;
+
+        // Active Trainee ID from the Mine Dispatch Console (shared with Scenario 02 and BackendSync).
+        string fallbackId = string.IsNullOrEmpty(traineeId) ? "EMP-1042" : traineeId;
+        traineeId = PlayerPrefs.GetString(TraineeIdPrefKey, fallbackId);
+        if (string.IsNullOrEmpty(traineeId)) traineeId = fallbackId;
+        smokeMaze = GetComponent<SmokeMazeController>();
 
         comps = new[]
         {
@@ -406,8 +463,23 @@ public class MineSimulationManager : MonoBehaviour
 
     void OnDestroy()
     {
+        if (smokeMaze != null) smokeMaze.StopSmokeEvacuation();
+        smokeMazeActive = false;
         if (gyro != null && gyro.added && gyro.enabled) InputSystem.DisableDevice(gyro);
         UnsubscribeAR();
+
+        // Memory hygiene: every procedurally generated texture, sprite, material and PCM clip.
+        // (Built-in primitive meshes from CreatePrimitive are shared engine resources and are left alone.)
+        for (int i = 0; i < runtimeAssets.Count; i++)
+            if (runtimeAssets[i] != null) Destroy(runtimeAssets[i]);
+        runtimeAssets.Clear();
+        particleMat = null;
+    }
+
+    T Track<T>(T asset) where T : UnityEngine.Object
+    {
+        if (asset != null) runtimeAssets.Add(asset);
+        return asset;
     }
 
     void Update()
@@ -417,7 +489,12 @@ public class MineSimulationManager : MonoBehaviour
         bool scanning = arMarkerMode && !arAnchored;
         if (phase != Phase.Debrief && !scanning) elapsed += dt;
 
-        if (arRigBuilt) UpdateARTracking();
+        // UpdateARTracking() deliberately does NOT run here. The AR TrackedPoseDriver writes the
+        // RAW device pose into the camera during InputUpdateType.Dynamic, which Unity documents
+        // as running BEFORE every MonoBehaviour.Update() - so reading the camera in Update()
+        // would seed basePos with the UNMULTIPLIED pose and push every phase trigger out to the
+        // full physical walking distance (~25 m to the cave-in). It runs in LateUpdate(), after
+        // arWalkMultiplier has been applied to the camera (see LateUpdate).
 
         HandleBackButton();
         UpdateCanvasLayout();
@@ -446,7 +523,7 @@ public class MineSimulationManager : MonoBehaviour
             camObj.tag = "MainCamera";
             cam = camObj.AddComponent<Camera>();
         }
-        if (FindFirstObjectByType<AudioListener>() == null) cam.gameObject.AddComponent<AudioListener>();
+        if (FindAnyObjectByType<AudioListener>() == null) cam.gameObject.AddComponent<AudioListener>();
 
         basePos = new Vector3(0f, EyeHeight, -8f);
         cam.transform.SetPositionAndRotation(basePos, Quaternion.identity);
@@ -482,7 +559,7 @@ public class MineSimulationManager : MonoBehaviour
 
     void EnsureEventSystem()
     {
-        if (FindFirstObjectByType<EventSystem>() != null) return;
+        if (FindAnyObjectByType<EventSystem>() != null) return;
         GameObject es = new GameObject("EventSystem");
         es.AddComponent<EventSystem>();
         es.AddComponent<UnityEngine.InputSystem.UI.InputSystemUIInputModule>();
@@ -517,10 +594,10 @@ public class MineSimulationManager : MonoBehaviour
                "Once detected, the mine tunnel is anchored to the marker - walk around to explore it in your room.",
                25f, UITextCol, TextAlignmentOptions.TopLeft);
 
-        arScanStatus = UIText("Status", card, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 96f), new Vector2(840f, 40f),
+        arScanStatus = UIText("Status", card, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 152f), new Vector2(840f, 40f),
                               "Starting AR camera...", 23f, UIMuted, TextAlignmentOptions.Center, FontStyles.Bold);
 
-        Button skip = UIButton("SkipButton", card, new Vector2(0.5f, 0f), new Vector2(0f, 30f), new Vector2(560f, 78f),
+        Button skip = UIButton("SkipButton", card, new Vector2(0.5f, 0f), new Vector2(0f, 30f), new Vector2(560f, 110f),
                                "START WITHOUT MARKER", new Color(0.40f, 0.14f, 0.14f, 1f), 26f, out _);
         skip.onClick.AddListener(SkipARMarker);
     }
@@ -627,6 +704,7 @@ public class MineSimulationManager : MonoBehaviour
             if (poseDriver == null) poseDriver = arCamera.gameObject.AddComponent<TrackedPoseDriver>();
             poseDriver.positionInput = new InputActionProperty(new InputAction(binding: "<HandheldARInputDevice>/devicePosition"));
             poseDriver.rotationInput = new InputActionProperty(new InputAction(binding: "<HandheldARInputDevice>/deviceRotation"));
+            poseDriver.updateType = UnityEngine.InputSystem.XR.TrackedPoseDriver.UpdateType.Update;
 
             // AR camera feed (needs the URP ARBackgroundRendererFeature to actually draw).
             if (arCamera.gameObject.GetComponent<ARCameraManager>() == null)
@@ -814,7 +892,15 @@ public class MineSimulationManager : MonoBehaviour
         // Seed basePos from the live camera pose so triggers/focus start in the right spot.
         // (The camera itself is NOT teleported - the TrackedPoseDriver owns its pose; the
         // trainee simply walks from wherever they are into the anchored tunnel.)
-        if (arCamera != null) basePos = WorldToMine(arCamera.transform.position);
+        if (arCamera != null)
+        {
+            // Latch the walk-multiplier origin on the exact pose used to seed basePos, so the
+            // first multiplied frame has a delta of 0 and cannot snap the view.
+            arWalkOriginLocalPos = arCamera.transform.localPosition;
+            arLastWrittenLocalPos = arWalkOriginLocalPos;
+            hasArWalkOrigin = true;
+            basePos = WorldToMine(arCamera.transform.position);
+        }
         yaw = markerFwd.sqrMagnitude > 0f ? Mathf.Atan2(markerFwd.x, markerFwd.z) * Mathf.Rad2Deg : yaw;
 
         Debug.Log("[MineSimulationManager] Mine anchored to marker at " + markerPos + " (scale " + arMineScale + ").");
@@ -928,6 +1014,10 @@ public class MineSimulationManager : MonoBehaviour
         arImageManager = null;
         arOrigin = null;
         arCamera = null;
+        // The multiplier must re-latch against the raw pose if a rig is ever rebuilt,
+        // otherwise the stale origin from the previous rig would offset the whole tunnel.
+        hasArWalkOrigin = false;
+        arLastWrittenLocalPos = Vector3.zero;
 
         // Reparent the camera back to wherever it was (usually scene root) and restore identity.
         if (cam != null)
@@ -998,7 +1088,7 @@ public class MineSimulationManager : MonoBehaviour
 
     Texture2D MakeTexture(string name, int size, System.Func<float, float, int, int, Color> pixel)
     {
-        Texture2D t = new Texture2D(size, size, TextureFormat.RGBA32, true);
+        Texture2D t = Track(new Texture2D(size, size, TextureFormat.RGBA32, true));
         t.name = name;
         t.wrapMode = TextureWrapMode.Repeat;
         t.filterMode = FilterMode.Bilinear;
@@ -1079,7 +1169,7 @@ public class MineSimulationManager : MonoBehaviour
     // =====================================================================================
     Sprite MakeSprite(int size, System.Func<float, float, float> alpha, int border = 0, bool repeat = false)
     {
-        Texture2D t = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        Texture2D t = Track(new Texture2D(size, size, TextureFormat.RGBA32, false));
         t.wrapMode = repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
         t.filterMode = FilterMode.Bilinear;
         Color[] px = new Color[size * size];
@@ -1088,8 +1178,8 @@ public class MineSimulationManager : MonoBehaviour
                 px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(alpha(x + 0.5f, y + 0.5f)));
         t.SetPixels(px);
         t.Apply(false, true);
-        return Sprite.Create(t, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
-                             SpriteMeshType.FullRect, new Vector4(border, border, border, border));
+        return Track(Sprite.Create(t, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
+                             SpriteMeshType.FullRect, new Vector4(border, border, border, border)));
     }
 
     static float RoundRectSdf(float x, float y, float size, float radius)
@@ -1146,7 +1236,7 @@ public class MineSimulationManager : MonoBehaviour
     Material Lit(Color color, Texture2D tex = null, float tiling = 1f, float smooth = 0.15f, float metal = 0f)
     {
         Shader s = FindShader("Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit", "Standard", "Sprites/Default");
-        Material m = new Material(s);
+        Material m = Track(new Material(s));
         m.color = color;
         if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
         if (tex != null)
@@ -1170,7 +1260,7 @@ public class MineSimulationManager : MonoBehaviour
     Material Glow(Color color)
     {
         Shader s = FindShader("Universal Render Pipeline/Unlit", "Unlit/Color", "Sprites/Default");
-        Material m = new Material(s);
+        Material m = Track(new Material(s));
         m.color = color;
         if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
         return m;
@@ -1284,7 +1374,7 @@ public class MineSimulationManager : MonoBehaviour
             n -= fade;
         }
         for (int i = 0; i < n; i++) d[i] = Mathf.Clamp(d[i], -1f, 1f);
-        AudioClip c = AudioClip.Create(name, n, 1, SR, false);
+        AudioClip c = Track(AudioClip.Create(name, n, 1, SR, false));
         c.SetData(d, 0);
         return c;
     }
@@ -2119,7 +2209,7 @@ public class MineSimulationManager : MonoBehaviour
         if (particleMat != null) return particleMat;
         // Sprites/Default renders in URP's unlit pass, supports vertex colour + alpha and is never stripped.
         Shader s = FindShader("Sprites/Default", "Universal Render Pipeline/Particles/Unlit", "Universal Render Pipeline/Unlit");
-        particleMat = new Material(s);
+        particleMat = Track(new Material(s));
         particleMat.mainTexture = sprSoft.texture;
         if (particleMat.HasProperty("_BaseMap")) particleMat.SetTexture("_BaseMap", sprSoft.texture);
         return particleMat;
@@ -2272,7 +2362,8 @@ public class MineSimulationManager : MonoBehaviour
 
         RectTransform line = UIRect("Border", rt, Vector2.zero, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
         Stretch(line);
-        UIImage(line, sprRoundLine, new Color(1f, 1f, 1f, 0.16f));
+        UIImage(line, sprRoundLine, new Color(0.165f, 0.192f, 0.239f, 1f));   // #2A313D bevel
+        AttachPressFx(b);
 
         labelText = UIText("Label", rt, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, size - new Vector2(36f, 12f),
                            label, fontSize, Color.white, TextAlignmentOptions.Center, FontStyles.Bold);
@@ -2377,7 +2468,7 @@ public class MineSimulationManager : MonoBehaviour
         o2Label = UIText("O2Label", o2Group, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(22f, -12f), new Vector2(400f, 32f),
                "BREATHABLE AIR  -  HYPOXIA COUNTDOWN", 23f, new Color(1f, 0.55f, 0.5f), TextAlignmentOptions.Left, FontStyles.Bold);
         o2Text = UIText("O2Value", o2Group, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-22f, -8f), new Vector2(200f, 42f),
-                        "25.0 s", 34f, UITextCol, TextAlignmentOptions.Right, FontStyles.Bold);
+                        OxyTotal.ToString("0.0") + " s", 34f, UITextCol, TextAlignmentOptions.Right, FontStyles.Bold);
         RectTransform frame = UIRect("O2Frame", o2Group, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(610f, 26f));
         o2Frame = UIImage(frame, sprRound, new Color(1f, 1f, 1f, 0.08f));
         RectTransform fill = UIRect("O2Fill", frame, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
@@ -2501,13 +2592,108 @@ public class MineSimulationManager : MonoBehaviour
         if (objectiveText != null) objectiveText.text = text;
     }
 
+    // Immediate toast: replaces whatever is on screen and drops anything queued behind it.
     void ShowToast(string message, float seconds = 2.6f, Color? accent = null)
+    {
+        toastQueue.Clear();
+        DisplayToast(message, seconds, accent ?? UITextCol);
+    }
+
+    // Follow-up toast: shown once the current one has finished, so two messages raised in
+    // the same frame (e.g. METHANE ALARM then TAP WEAR MASK) are both read in order.
+    void QueueToast(string message, float seconds = 2.6f, Color? accent = null)
+    {
+        Color c = accent ?? UITextCol;
+        if (toastText == null) return;
+        if (toastTimer > 0f && toastRT.gameObject.activeSelf)
+            toastQueue.Enqueue(new PendingToast { text = message, seconds = seconds, color = c });
+        else DisplayToast(message, seconds, c);
+    }
+
+    void DisplayToast(string message, float seconds, Color color)
     {
         if (toastText == null) return;
         toastText.text = message;
-        toastText.color = accent ?? UITextCol;
+        toastText.color = color;
         toastTimer = seconds;
         toastRT.gameObject.SetActive(true);
+    }
+
+    // Full-screen tinted flash for critical transitions (paired with a sound + haptic at each call site).
+    private Image feedbackFlash;
+    private Coroutine feedbackFlashCo;
+
+    void PulseAlarm(Color c, float alpha, float seconds)
+    {
+        if (canvas == null) return;
+        if (feedbackFlash == null)
+        {
+            RectTransform rt = UIRect("FeedbackFlash", canvas.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+            Stretch(rt);
+            feedbackFlash = UIImage(rt, null, Color.clear);
+            feedbackFlash.raycastTarget = false;
+        }
+        feedbackFlash.transform.SetAsLastSibling();
+        if (feedbackFlashCo != null) StopCoroutine(feedbackFlashCo);
+        feedbackFlashCo = StartCoroutine(PulseAlarmRoutine(c, alpha, seconds));
+    }
+
+    IEnumerator PulseAlarmRoutine(Color c, float alpha, float seconds)
+    {
+        for (float t = 0f; t < seconds; t += Time.unscaledDeltaTime)
+        {
+            float k = 1f - t / seconds;
+            // Sinusoidal shimmer on top of the decay: reads as an alarm strobe, not a camera flash.
+            float pulse = 0.75f + 0.25f * Mathf.Sin(t * 22f);
+            feedbackFlash.color = new Color(c.r, c.g, c.b, alpha * k * k * pulse);
+            yield return null;
+        }
+        feedbackFlash.color = Color.clear;
+        feedbackFlashCo = null;
+    }
+
+    // 0.96x press-down + spring-back on every HUD button (EventTrigger, no extra MonoBehaviours).
+    void AttachPressFx(Selectable sel)
+    {
+        PressFx fx = new PressFx { rt = (RectTransform)sel.transform, sel = sel };
+        pressFx.Add(fx);
+        EventTrigger et = sel.gameObject.AddComponent<EventTrigger>();
+        AddPressTrigger(et, EventTriggerType.PointerDown, _ => { if (fx.sel != null && fx.sel.IsInteractable()) fx.down = true; });
+        AddPressTrigger(et, EventTriggerType.PointerUp, _ => fx.down = false);
+        AddPressTrigger(et, EventTriggerType.PointerExit, _ => fx.down = false);
+    }
+
+    static void AddPressTrigger(EventTrigger et, EventTriggerType type, UnityEngine.Events.UnityAction<BaseEventData> cb)
+    {
+        EventTrigger.Entry e = new EventTrigger.Entry { eventID = type };
+        e.callback.AddListener(cb);
+        et.triggers.Add(e);
+    }
+
+    // Current press factor for a button (1 when idle). The pulsing critical buttons multiply it in.
+    float PressScale(Selectable sel)
+    {
+        for (int i = 0; i < pressFx.Count; i++) if (pressFx[i].sel == sel) return pressFx[i].k;
+        return 1f;
+    }
+
+    void UpdatePressFx(float dt)
+    {
+        dt = Mathf.Min(dt, 0.05f);
+        for (int i = pressFx.Count - 1; i >= 0; i--)
+        {
+            PressFx fx = pressFx[i];
+            if (fx.rt == null) { pressFx.RemoveAt(i); continue; }
+            if (!fx.rt.gameObject.activeInHierarchy) { fx.down = false; fx.k = 1f; fx.v = 0f; continue; }
+            float target = fx.down ? 0.96f : 1f;
+            fx.v += (target - fx.k) * 340f * dt;
+            fx.v *= Mathf.Exp(-20f * dt);
+            fx.k += fx.v * dt;
+            if (!fx.down && Mathf.Abs(fx.k - 1f) < 0.0005f && Mathf.Abs(fx.v) < 0.001f) { fx.k = 1f; fx.v = 0f; }
+            // The mask / action buttons are scaled by UpdateCriticalPulse(), which folds this factor in.
+            if (fx.sel == maskButton || fx.sel == actionButton) continue;
+            fx.rt.localScale = new Vector3(fx.k, fx.k, 1f);
+        }
     }
 
     static string FormatTime(float seconds)
@@ -2620,13 +2806,13 @@ public class MineSimulationManager : MonoBehaviour
         UIImage(backdrop, null, new Color(0.015f, 0.016f, 0.02f, 0.94f), true);
         debriefRoot = backdrop.gameObject;
 
-        RectTransform panel = UIPanel("CertPanel", backdrop, mid, mid, Vector2.zero, new Vector2(1000f, 960f), UIPanelSolid, true);
+        RectTransform panel = UIPanel("CertPanel", backdrop, mid, mid, Vector2.zero, new Vector2(1000f, 1000f), UIPanelSolid, true);
         HazardStripe(panel, 18f);
 
         UIText("Org", panel, tl, tl, new Vector2(40f, -36f), new Vector2(620f, 28f),
                "DIRECTORATE GENERAL OF MINES SAFETY  -  EMERGENCY EVACUATION DRILL", 20f, UIMuted, TextAlignmentOptions.Left, FontStyles.Bold);
         UIText("Title", panel, tl, tl, new Vector2(40f, -64f), new Vector2(620f, 80f),
-               "PERFORMANCE & EVACUATION CERTIFICATE", 36f, UITextCol, TextAlignmentOptions.Left, FontStyles.Bold);
+               "DGMS COMPETENCY ASSESSMENT CERTIFICATE", 34f, UIAmber, TextAlignmentOptions.Left, FontStyles.Bold);
         dbMeta = UIText("Meta", panel, tl, tl, new Vector2(40f, -150f), new Vector2(620f, 30f), "", 21f, UIMuted, TextAlignmentOptions.Left);
 
         RectTransform stamp = UIRect("Stamp", panel, new Vector2(1f, 1f), mid, new Vector2(-160f, -94f), new Vector2(300f, 114f));
@@ -2670,13 +2856,21 @@ public class MineSimulationManager : MonoBehaviour
         dbOutcome.enableAutoSizing = true;
         dbOutcome.fontSizeMin = 20f;
         dbOutcome.fontSizeMax = 23f;
-        dbSync = UIText("Sync", panel, tl, tl, new Vector2(40f, -770f), new Vector2(920f, 30f), "", 20f, UIMuted, TextAlignmentOptions.Left, FontStyles.Italic);
+        // Offline / cloud sync status pill.
+        dbSyncPill = UIPanel("SyncPill", panel, tl, tl, new Vector2(40f, -768f), new Vector2(920f, 50f), new Color(1f, 1f, 1f, 0.05f));
+        RectTransform ledRt = UIRect("SyncLed", dbSyncPill, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 0f), new Vector2(16f, 16f));
+        dbSyncLed = UIImage(ledRt, sprCircle, UIAmber);
+        dbSync = UIText("Sync", dbSyncPill, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(46f, 0f), new Vector2(860f, 40f), "", 20f, UIMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+        dbSync.enableAutoSizing = true;
+        dbSync.fontSizeMin = 16f;
+        dbSync.fontSizeMax = 20f;
 
-        Button retry = UIButton("RetryBtn", panel, new Vector2(0.5f, 1f), new Vector2(-235f, -846f), new Vector2(440f, 92f), "RETRY DRILL",
-                                new Color(0.2f, 0.21f, 0.24f, 1f), 27f, out _);
+        // Large, glove-friendly actions (>= 48 dp).
+        Button retry = UIButton("RetryBtn", panel, new Vector2(0.5f, 1f), new Vector2(-235f, -880f), new Vector2(440f, 112f), "RETRY DRILL",
+                                new Color(0.075f, 0.36f, 0.52f, 1f), 28f, out _);
         retry.onClick.AddListener(() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
-        Button ret = UIButton("ReturnBtn", panel, new Vector2(0.5f, 1f), new Vector2(235f, -846f), new Vector2(440f, 92f), "SAVE & RETURN TO DISPATCH",
-                              new Color(0.1f, 0.38f, 0.7f, 1f), 27f, out _);
+        Button ret = UIButton("ReturnBtn", panel, new Vector2(0.5f, 1f), new Vector2(235f, -880f), new Vector2(440f, 112f), "RETURN TO DISPATCH",
+                              new Color(0.10f, 0.48f, 0.27f, 1f), 28f, out _);
         ret.onClick.AddListener(SaveAndReturn);
 
         debriefRoot.SetActive(false);
@@ -2697,7 +2891,9 @@ public class MineSimulationManager : MonoBehaviour
         Keyboard kb = Keyboard.current;
         if (kb != null)
         {
-            if (kb.f12Key.wasPressedThisFrame) showDebugPanel = !showDebugPanel;
+            // F12 is handled in exactly one place: the UNITY_EDITOR OnGUI() developer panel.
+            // Toggling showDebugPanel here as well flipped it twice per key press, so the
+            // panel could never be opened (and, with the scene defaulting it to on, closed).
             float fwd = 0f, strafe = 0f;
             if (kb.wKey.isPressed || kb.upArrowKey.isPressed) fwd += 1f;
             if (kb.sKey.isPressed || kb.downArrowKey.isPressed) fwd -= 1f;
@@ -2994,7 +3190,7 @@ public class MineSimulationManager : MonoBehaviour
         if (has)
         {
             actionLabel.text = focused.action;
-            focusLabel.text = focused.label + "\n<size=62%><color=#C9CDD2>TAP OBJECT  /  " + focused.action + " BUTTON  /  [F]</color></size>";
+            focusLabel.text = focused.label + "\n<size=62%><color=#C9D2DC>TAP OBJECT  /  " + focused.action + " BUTTON  /  [F]</color></size>";
         }
         else focusLabel.text = "";
 
@@ -3112,7 +3308,7 @@ public class MineSimulationManager : MonoBehaviour
         cardResultBanner.color = correct ? new Color(0.12f, 0.55f, 0.32f) : new Color(0.62f, 0.14f, 0.13f);
         cardResultText.text = correct ? "SAFE DECISION" : (timedOut ? "NO ACTION TAKEN  -  TIME EXPIRED" : "UNSAFE DECISION");
         cardExplainText.text = correct ? pendingExplainOk
-            : pendingExplainBad + "\n\n<color=#F5AB0D><b>Correct action:</b></color> " + pendingCorrectText;
+            : pendingExplainBad + "\n\n<color=#FCC721><b>Correct action:</b></color> " + pendingCorrectText;
         cardRefText.text = pendingRef;
 
         // Distinct pass / fail signature. PASS: rising triad + triple haptic pulse.
@@ -3492,11 +3688,12 @@ public class MineSimulationManager : MonoBehaviour
         minZ = Mathf.Max(minZ, CollapseZ + 2.1f);
         maxZ = StationZ + 4f;
         Vibrate();
+        PulseAlarm(UIRed, 0.32f, 0.9f);
         ShowToast("METHANE ALARM  -  CH4 > 1.25 %  -  CO RISING", 3.5f, UIRed);
+        QueueToast("TAP  WEAR MASK  (bottom-right)", 4f, UIGreen);
         SetObjective("TOXIC GAS + BLACKOUT! Tap WEAR MASK now - or walk to the green SELF-RESCUER CACHE - before your air runs out.");
-        SmokeMazeController smokeMaze = GetComponent<SmokeMazeController>();
-        if (smokeMaze != null) smokeMaze.StartSmokeEvacuation();
-        ShowToast("TAP  WEAR MASK  (bottom-right)", 4f, UIGreen);
+        // The smoke-maze evacuation is NOT started here: it is gated behind the self-rescuer
+        // (see DonRespirator) so it can never run a second air timer alongside the O2 HUD.
     }
 
     private float OxyTotal { get { return Mathf.Max(oxygenSeconds, 60f); } }
@@ -3586,9 +3783,74 @@ public class MineSimulationManager : MonoBehaviour
         o2Label.color = new Color(0.55f, 1f, 0.7f);
         cinematicLock = false;
         SetPhase(Phase.Wayfinding);
-        maxZ = XcutZ + XcutHalfDepth;
+        PulseAlarm(UIGreen, 0.22f, 0.6f);
         ShowToast("SELF-RESCUER ON  -  CAP LAMP: 15 m EMERGENCY BEAM", 3f, UIGreen);
+
+        // Blackout smoke maze: the T-junction and the cage stay locked (maxZ) until the
+        // trainee has followed the lifeline through the smoke. The maze owns the only air
+        // timer while it runs, so the main O2 HUD is hidden (never two countdowns).
+        if (StartSmokeMaze()) yield break;
+        UnlockEscapeway();
+    }
+
+    bool StartSmokeMaze()
+    {
+        if (smokeMaze == null) smokeMaze = GetComponent<SmokeMazeController>();
+        if (smokeMaze == null || !smokeMaze.isActiveAndEnabled) return false;
+
+        smokeMaze.SetCamera(cam);
+        smokeMaze.SetEscapeHeading(MineToWorldRot(Quaternion.identity) * Vector3.forward);
+
+        // Drift AABB between the fall and the cross-cut, in world space (AR marker mode included).
+        float hx = DriftHalfWidth - 0.3f;
+        float z0 = CollapseZ + 2f, z1 = XcutZ + XcutHalfDepth;
+        Bounds b = new Bounds(MineToWorld(new Vector3(-hx, 0.2f, z0)), Vector3.zero);
+        b.Encapsulate(MineToWorld(new Vector3(hx, 0.2f, z0)));
+        b.Encapsulate(MineToWorld(new Vector3(-hx, 2.6f, z1)));
+        b.Encapsulate(MineToWorld(new Vector3(hx, 2.6f, z1)));
+        smokeMaze.SetTunnelBounds(b);
+
+        if (!smokeMaze.StartSmokeEvacuation(OnSmokeMazeComplete)) return false;
+        smokeMazeActive = true;
+        if (o2Group != null) o2Group.gameObject.SetActive(false);
+        QueueToast("ZERO VISIBILITY  -  FOLLOW THE LIFELINE CHEVRONS", 3.5f, UICyan);
+        SetObjective("SMOKE MAZE: follow the amber lifeline chevrons through the smoke to the escapeway. Watch your self-rescuer reserve.");
+        return true;
+    }
+
+    void OnSmokeMazeComplete(bool success)
+    {
+        if (!smokeMazeActive) return;
+        smokeMazeActive = false;
+        if (debriefOpen || phase == Phase.Debrief) return;
+
+        if (success)
+        {
+            smokeMazeCleared = true;
+            Play(clipPass, 0.9f);
+            Buzz(Haptic.Success);
+            PulseAlarm(UIGreen, 0.25f, 0.7f);
+            ShowToast("SMOKE ZONE CLEARED  -  ESCAPEWAY UNLOCKED", 3f, UIGreen);
+            UnlockEscapeway();
+        }
+        else
+        {
+            Record(3, false, 0f, "Overcome by coal dust and smoke in the blackout maze before reaching the escapeway.");
+            Fatal("Overcome by smoke. The self-rescuer reserve ran out in the zero-visibility drift. In smoke, keep one hand on the lifeline, follow the cone markers and never stop to search.");
+        }
+    }
+
+    void UnlockEscapeway()
+    {
+        maxZ = XcutZ + XcutHalfDepth;
+        if (o2Group != null) o2Group.gameObject.SetActive(true);
         SetObjective("Walk inbye to the T-JUNCTION. Identify the INTAKE ESCAPEWAY to the shaft - avoid the return airway.");
+    }
+
+    void StopSmokeMaze()
+    {
+        smokeMazeActive = false;
+        if (smokeMaze != null) smokeMaze.StopSmokeEvacuation();
     }
 
     // =====================================================================================
@@ -3675,6 +3937,7 @@ public class MineSimulationManager : MonoBehaviour
         if (debriefOpen || phase == Phase.Debrief) return;
         survived = false;
         outcomeReason = reason;
+        StopSmokeMaze();
         if (decisionRoutine != null) { StopCoroutine(decisionRoutine); decisionRoutine = null; }
         cardRoot.SetActive(false);
         decisionOpen = false;
@@ -3850,8 +4113,16 @@ public class MineSimulationManager : MonoBehaviour
             toastTimer -= dt;
             float a = Mathf.Clamp01(toastTimer * 2.5f);
             toastText.alpha = a;
-            toastBg.color = new Color(0.05f, 0.05f, 0.06f, 0.88f * a);
-            if (toastTimer <= 0f) toastRT.gameObject.SetActive(false);
+            toastBg.color = new Color(0.051f, 0.059f, 0.071f, 0.94f * a);
+            if (toastTimer <= 0f)
+            {
+                toastRT.gameObject.SetActive(false);
+                if (toastQueue.Count > 0)
+                {
+                    PendingToast next = toastQueue.Dequeue();
+                    DisplayToast(next.text, next.seconds, next.color);
+                }
+            }
         }
         if (hintTimer > 0f)
         {
@@ -3862,6 +4133,7 @@ public class MineSimulationManager : MonoBehaviour
         UpdateJoystickVisual();
         UpdateOxygenBar();
         UpdateDetector(dt);
+        UpdatePressFx(Time.unscaledDeltaTime);
         UpdateCriticalPulse();
     }
 
@@ -3889,6 +4161,7 @@ public class MineSimulationManager : MonoBehaviour
                 float urgency = Mathf.Clamp01(HypoxiaLevel());
                 float amp = Mathf.Lerp(0.040f, 0.080f, urgency);
                 float scale = 1f + amp * carrier;
+                scale *= PressScale(maskButton);
                 maskButton.transform.localScale = new Vector3(scale, scale, 1f);
 
                 if (maskBtnImg != null)
@@ -3905,7 +4178,8 @@ public class MineSimulationManager : MonoBehaviour
             }
             else
             {
-                maskButton.transform.localScale = Vector3.one;
+                float ps = PressScale(maskButton);
+                maskButton.transform.localScale = new Vector3(ps, ps, 1f);
                 if (maskBtnImg != null) maskBtnImg.color = maskBtnBase;
             }
         }
@@ -3917,7 +4191,7 @@ public class MineSimulationManager : MonoBehaviour
         {
             bool lifeSaving = focused != null && stationIt != null && focused == stationIt &&
                               phase == Phase.ToxicGas && !maskOn;
-            float s2 = lifeSaving ? 1f + 0.035f * carrier : 1f;
+            float s2 = (lifeSaving ? 1f + 0.035f * carrier : 1f) * PressScale(actionButton);
             actionButton.transform.localScale = new Vector3(s2, s2, 1f);
         }
     }
@@ -4030,6 +4304,7 @@ public class MineSimulationManager : MonoBehaviour
     void ShowDebrief()
     {
         if (debriefOpen) return;
+        StopSmokeMaze();
         debriefOpen = true;
         phase = Phase.Debrief;
         cinematicLock = true;
@@ -4047,14 +4322,14 @@ public class MineSimulationManager : MonoBehaviour
         float pct = SafetyPoints() / (PointsPerCheck * TotalDecisions);
         bool passed = survived && pct >= passPercent;
 
-        dbMeta.text = "TRAINEE  " + traineeId + "    |    SEAM II  -  INTAKE DRIFT 3    |    " + System.DateTime.Now.ToString("dd MMM yyyy  HH:mm");
-        Color stampCol = passed ? UIGreen : survived ? UIAmber : UIRed;
-        dbStamp.text = passed ? "QUALIFIED" : survived ? "RETRAINING\nREQUIRED" : "FATALITY\nDRILL FAILED";
+        dbMeta.text = "TRAINEE ID  <b>" + traineeId + "</b>   |   SCENARIO 01  -  ROOF FALL, TOXIC GAS & SMOKE MAZE   |   " + System.DateTime.Now.ToString("dd MMM yyyy  HH:mm");
+        Color stampCol = passed ? UIGreen : UIRed;
+        dbStamp.text = passed ? "PASS" : survived ? "FAIL\n<size=45%>RETRAINING REQUIRED</size>" : "FAIL\n<size=45%>FATALITY</size>";
         dbStamp.color = stampCol;
         dbStampFrame.color = stampCol;
 
         dbTime.text = FormatTime(elapsed);
-        dbDecisions.text = correct + "<size=55%><color=#9AA0A6> / " + TotalDecisions + "</color></size>";
+        dbDecisions.text = correct + "<size=55%><color=#9FB0C4> / " + TotalDecisions + "</color></size>";
         dbScore.text = Mathf.RoundToInt(pct * 100f) + "<size=55%>%</size>";
         dbScore.color = pct >= passPercent ? UIGreen : pct >= 0.5f ? UIAmber : UIRed;
         dbO2.text = maskOn ? Mathf.RoundToInt(maskDonFraction * 100f) + "<size=55%>%</size>" : "--";
@@ -4064,24 +4339,27 @@ public class MineSimulationManager : MonoBehaviour
             Competency c = comps[i];
             string status;
             Color col;
-            if (!c.done) { status = "NOT REACHED"; col = UIMuted; }
-            else if (c.correct && c.points >= PointsPerCheck - 0.01f) { status = "PASS"; col = UIGreen; }
-            else if (c.correct) { status = "PASS (" + Mathf.RoundToInt(c.points) + ")"; col = UIGreen; }
-            else if (c.points > 0f) { status = "PARTIAL"; col = UIAmber; }
-            else { status = "FAIL"; col = UIRed; }
+            if (!c.done) { status = "[FAIL] N/R"; col = UIMuted; }
+            else if (c.correct && c.points >= PointsPerCheck - 0.01f) { status = "[PASS]"; col = UIGreen; }
+            else if (c.correct) { status = "[PASS] " + Mathf.RoundToInt(c.points); col = UIGreen; }
+            else if (c.points > 0f) { status = "[FAIL] " + Mathf.RoundToInt(c.points); col = UIAmber; }
+            else { status = "[FAIL]"; col = UIRed; }
             dbRowStatus[i].text = status;
             dbRowStatus[i].color = col;
             dbRowChip[i].color = col;
             dbRowNote[i].text = c.note;
         }
 
-        string verdict = passed ? "<color=#3FD685><b>CERTIFIED SAFE.</b></color> "
-                       : survived ? "<color=#F5AB0D><b>RETAKE MANDATORY.</b></color> "
-                       : "<color=#E5484D><b>CRITICAL FAILURE.</b></color> ";
+        string verdict = passed ? "<color=#2ED573><b>CERTIFIED SAFE.</b></color> "
+                       : survived ? "<color=#FCC721><b>RETAKE MANDATORY.</b></color> "
+                       : "<color=#EB4D4B><b>CRITICAL FAILURE.</b></color> ";
         dbOutcome.text = verdict + outcomeReason + "  Pass mark: " + Mathf.RoundToInt(passPercent * 100f) + "% safety score and a successful evacuation.";
 
         SyncResults();
-        dbSync.text = syncStatus;
+        dbSync.text = (lastSyncCloud ? "CLOUD SYNCED  -  " : "OFFLINE  -  ") + syncStatus;
+        dbSync.color = lastSyncCloud ? UIGreen : UIAmber;
+        if (dbSyncLed != null) dbSyncLed.color = lastSyncCloud ? UIGreen : UIAmber;
+        PulseAlarm(stampCol, 0.25f, 0.7f);
 
         // Verdict signature: the certificate stamp lands with its own audio + haptic.
         if (passed) { Play(clipPass, 1f); Buzz(Haptic.Success); }
@@ -4105,14 +4383,19 @@ public class MineSimulationManager : MonoBehaviour
         PlayerPrefs.SetInt("CMVR_LastSafetyPct", pct);
         PlayerPrefs.SetFloat("CMVR_LastTime", elapsed);
         PlayerPrefs.SetInt("CMVR_LastSurvived", survived ? 1 : 0);
+        PlayerPrefs.SetInt("CMVR_LastSmokeMazeCleared", smokeMazeCleared ? 1 : 0);
+        PlayerPrefs.SetString("CMVR_LastTraineeId", traineeId);
+        PlayerPrefs.SetString(LastScenarioPrefKey, ScenarioCode);
         PlayerPrefs.Save();
+        lastSyncCloud = false;
 
         try
         {
             if (BackendSync.Instance != null)
             {
                 BackendSync.Instance.SaveAndSyncScore(correct, TotalDecisions);
-                syncStatus = "Results dispatched to the control room (BackendSync): " + correct + "/" + TotalDecisions + " decisions, " + pct + "% safety score.";
+                lastSyncCloud = true;
+                syncStatus = "[" + ScenarioCode + "] Results dispatched to the control room (BackendSync): " + correct + "/" + TotalDecisions + " decisions, " + pct + "% safety score.";
             }
             else syncStatus = "Standalone mode: BackendSync not present - results saved on this device only.";
         }
@@ -4136,7 +4419,59 @@ public class MineSimulationManager : MonoBehaviour
         else
             SceneManager.LoadScene(0);
     }
+    // =====================================================================================
+    //  AR WALK MULTIPLIER   (Classic VR Mode never reaches the body of this method)
+    // =====================================================================================
+    //  The TrackedPoseDriver owns the camera pose and rewrites camera.transform.localPosition
+    //  with the RAW device pose during InputUpdateType.Dynamic, which Unity documents as
+    //  running BEFORE every MonoBehaviour.Update(). So:
+    //    * reading the camera inside Update() yields the UNMULTIPLIED pose (that was the bug:
+    //      basePos lagged the rendered view and all 5 phase triggers fired at full physical
+    //      walking distance - ~25 m of real walking to reach Phase 2), and
+    //    * the multiplier has to be written here, in LateUpdate(), where the driver has already
+    //      published this frame's pose and no other script moves the camera.
+    //  basePos is therefore re-read immediately afterwards, which keeps the logical tunnel
+    //  position, the rendered camera and the phase triggers (SoundingGateZ, CaveTriggerZ,
+    //  GasTriggerZ, StationZ, XcutZ, ShaftX) all in step.
+    //
+    //  1 physical metre walked in (X, Z) advances the camera AND basePos by arWalkMultiplier
+    //  virtual metres (default 3). Y (head height) passes straight through at 1:1.
+    void LateUpdate()
+    {
+        // Gate on the live rig rather than the CMVR_UseMarker pref. After a fallback to classic
+        // mode (and before the rig exists) ApplyCamera() drives the camera straight from basePos,
+        // so multiplying that position would desynchronise the view from the triggers by 3x.
+        if (!arRigBuilt || !arAnchored || cam == null) return;
 
+        Vector3 currentLocal = cam.transform.localPosition;
+
+        if (!hasArWalkOrigin)
+        {
+            if (currentLocal.sqrMagnitude < 0.0001f) return;   // device pose not published yet
+            // Anchor the origin on the raw pose: at the origin raw == multiplied, so the very
+            // first multiplied frame is continuous instead of snapping the view.
+            arWalkOriginLocalPos = currentLocal;
+            arLastWrittenLocalPos = currentLocal;
+            hasArWalkOrigin = true;
+        }
+        else if (currentLocal != arLastWrittenLocalPos)
+        {
+            // The transform no longer holds what we last wrote, so the driver published a fresh
+            // raw pose. Scaling it again from the fixed origin is idempotent frame-to-frame and
+            // can never run away; the guard stops us re-scaling our own output if tracking ever
+            // stalls.
+            Vector3 physicalDelta = currentLocal - arWalkOriginLocalPos;
+            Vector3 multiplied = new Vector3(
+                arWalkOriginLocalPos.x + physicalDelta.x * arWalkMultiplier,
+                currentLocal.y,                                  // head height stays 1:1
+                arWalkOriginLocalPos.z + physicalDelta.z * arWalkMultiplier);
+            cam.transform.localPosition = multiplied;
+            arLastWrittenLocalPos = multiplied;
+        }
+
+        // Camera now sits at the multiplied pose - re-derive basePos / yaw / pitch from it.
+        UpdateARTracking();
+    }
     // =====================================================================================
     //  EDITOR DEVELOPER PANEL
     // =====================================================================================

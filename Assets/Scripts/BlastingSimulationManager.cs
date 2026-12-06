@@ -1,16 +1,35 @@
 // =====================================================================
-//  BlastingSimulationManager.cs - Scenario 2: Controlled Blasting & Misfire Protocol
+//  BlastingSimulationManager.cs - Scenario 2: Controlled Blasting & Misfire Protocol (v2)
 //
 //  Drop-in replacement. Put it on an empty GameObject in the BlastingMode scene
 //  (Main Camera optional). Everything is built at runtime: no assets needed.
 //
 //  Drill flow (tap objects, drag to look):
-//   1. Circuit continuity  - tap the galvanometer, answer the fault question
+//   1. Circuit continuity  - tap the galvanometer, read the live needle, answer the
+//                            DGMS tolerance (2 - 8 ohm) question
 //   2. Siren & clearance   - tap the 3 sentry posts, then the siren
 //   3. Detonation          - insert the firing key, confirm pre-fire checks, fire
 //   4. Misfire protocol    - short-circuit the lead-in wires, wait out the
 //                            cooling period, inspect the face, answer
-//   5. Debrief certificate - 8-point score, PASS/FAIL, save and return
+//   5. Debrief certificate - DGMS competency certificate, PASS/FAIL, sync, return
+//
+//  v2 CHANGES
+//   - No personal names: traineeName defaults to "OPERATOR" and the active Trainee ID
+//     is read from PlayerPrefs "CMVR_TraineeId" (set on the Mine Dispatch Console).
+//   - Android haptics (VibrationEffect waveforms): galvanometer probe contact, sentry
+//     clearance, exploder key turn, heavy blast rumble, wire clamp, invalid actions,
+//     misfire lockdown, pass / fail.
+//   - MENU button and BACK share one prompt: "Tap MENU or BACK again to return to Dispatch".
+//   - Live galvanometer: the needle and the console readout jitter +/-0.15 ohm and settle
+//     on circuitResistance; the decision card tests the DGMS 2 - 8 ohm tolerance band.
+//   - Scenario-tagged results: "S02_BLASTING" is written to PlayerPrefs and passed to
+//     BackendSync (scenario-aware overload when available, else the classic
+//     SaveAndSyncScore(int, int)), so the Trainer Dashboard can tell the drills apart.
+//   - Shared "Mine Dispatch & Underground Telemetry" UI language, 110-unit touch targets,
+//     0.96x press spring, safe-area layout, synchronised flash + sound + haptic on every
+//     critical transition, and a DGMS Competency Assessment Certificate debrief.
+//   - Memory hygiene: every runtime Texture2D, Sprite, Material and AudioClip is tracked
+//     and destroyed in OnDestroy().
 //
 //  Notes:
 //   - Training simulation only. Wording is DGMS-aligned practice, not legal text.
@@ -30,38 +49,57 @@ using TMPro;
 public class BlastingSimulationManager : MonoBehaviour
 {
     [Header("Session")]
-    [SerializeField] private string traineeName = "B. GULAVANI";
+    [Tooltip("Neutral role label printed on the certificate. Never a personal name.")]
+    [SerializeField] private string traineeName = "OPERATOR";
+    [Tooltip("Fallback Trainee ID. The live value comes from PlayerPrefs CMVR_TraineeId (Mine Dispatch Console).")]
     [SerializeField] private string traineeId = "EMP-1042";
     [SerializeField] private string mainMenuSceneName = "MainMenu";
+    [Tooltip("Scenario code sent with the result so the Trainer Dashboard can tell the drills apart.")]
+    [SerializeField] private string scenarioCode = "S02_BLASTING";
 
     [Header("Blasting Parameters")]
-    [SerializeField] private float circuitResistance = 4.2f;   // ohms shown by the galvanometer
+    [SerializeField] private float circuitResistance = 4.2f;   // ohms the galvanometer settles on
     [SerializeField] private float okMinOhm = 2f;
     [SerializeField] private float okMaxOhm = 8f;
+    [Tooltip("Peak +/- ohm jitter of the live galvanometer reading before it settles.")]
+    [SerializeField] private float resistanceJitter = 0.15f;
     [SerializeField] private float cooldownSeconds = 20f;      // real rule is far longer; accelerated for the drill
     [SerializeField, Range(0.5f, 1f)] private float passPercent = 0.75f;
 
     [Header("Controls")]
     [SerializeField] private float lookSensitivity = 0.12f;
     [SerializeField] private bool forcePortrait = true;
+    [SerializeField] private bool enableHaptics = true;
 
     // ---------------- types ----------------
     enum Phase { CircuitCheck, SirenClearance, Detonation, Misfire, Debrief }
-    class Hot { public string hint; public System.Action tap; public Material mat; public bool guide, lit; public Color glow = new Color(1f, 0.72f, 0.1f); }
+    class Hot { public string hint; public System.Action tap; public Material mat; public bool guide, lit; public Color glow = new Color(0.988f, 0.780f, 0.129f); }
     class Entry { public string label; public int pts; public bool tried; }
     class Quiz { public string tag, text, why; public string[] opts; public int ok; }
+    class PressFx { public RectTransform rt; public Selectable sel; public bool down; public float k = 1f, v; }
+    enum Haptic { Tick, Probe, Clear, KeyTurn, Detonation, Clamp, Invalid, Alarm, Success, Failure }
 
     const int L_CIRCUIT = 0, L_FAULT = 1, L_CLEAR = 2, L_RADIUS = 3, L_PREFIRE = 4, L_SHORT = 5, L_MISFIRE = 6, L_DISC = 7;
+    const float TouchMin = 110f;   // 48 dp on the 1080-wide reference canvas
 
-    // ---------------- palette ----------------
-    static readonly Color ColPanel = new Color(0.07f, 0.10f, 0.15f, 0.93f);
-    static readonly Color ColPanel2 = new Color(0.11f, 0.16f, 0.23f, 1f);
-    static readonly Color ColYellow = new Color(0.99f, 0.78f, 0.13f, 1f);
-    static readonly Color ColBlue = new Color(0.30f, 0.72f, 1f, 1f);
-    static readonly Color ColGreen = new Color(0.25f, 0.82f, 0.45f, 1f);
-    static readonly Color ColRed = new Color(0.95f, 0.35f, 0.30f, 1f);
+    // PlayerPrefs keys shared with the Mine Dispatch Console / BackendSync.
+    const string TraineeIdPrefKey = "CMVR_TraineeId";
+    const string LastScenarioPrefKey = "CMVR_LastScenario";
+    const string DefaultTraineeId = "EMP-1042";
+
+    // ---------------- unified palette ----------------
+    static readonly Color ColPanel = new Color(0.051f, 0.059f, 0.071f, 0.94f);   // #0D0F12 graphite
+    static readonly Color ColPanel2 = new Color(0.098f, 0.114f, 0.137f, 1f);
+    static readonly Color ColEdge = new Color(0.165f, 0.192f, 0.239f, 1f);       // #2A313D bevel
+    static readonly Color ColYellow = new Color(0.988f, 0.780f, 0.129f, 1f);     // #FCC721 amber
+    static readonly Color ColBlue = new Color(0.220f, 0.741f, 0.973f, 1f);       // #38BDF8 telemetry cyan
+    static readonly Color ColGreen = new Color(0.180f, 0.835f, 0.451f, 1f);      // #2ED573 verified
+    static readonly Color ColRed = new Color(0.922f, 0.302f, 0.294f, 1f);        // #EB4D4B hazard
     static readonly Color ColText = new Color(0.90f, 0.93f, 0.96f, 1f);
     static readonly Color ColMuted = new Color(0.62f, 0.69f, 0.77f, 1f);
+    static readonly Color ColGreenBtn = new Color(0.10f, 0.48f, 0.27f, 1f);
+    static readonly Color ColCyanBtn = new Color(0.075f, 0.36f, 0.52f, 1f);
+    static readonly Color ColRedBtn = new Color(0.42f, 0.13f, 0.13f, 0.97f);
 
     // ---------------- state ----------------
     Phase phase = Phase.CircuitCheck;
@@ -70,6 +108,8 @@ public class BlastingSimulationManager : MonoBehaviour
     Vector3 camGoal = new Vector3(0f, 1.65f, 3.5f);
     float baseYaw, baseYawGoal, lookYaw, lookPitch, shake, elapsed, lastBack = -10f, cooldownLeft;
     bool busy, cardOpen, certOpen, circuitOk, sirenDone, keyIn, fired, shorted, cooled, preFireOk, down, dragged, downBlocked, cooling;
+    bool circuitTesting;
+    float liveOhm;
     int postsCleared, violations;
     Vector2 downPos;
 
@@ -79,7 +119,7 @@ public class BlastingSimulationManager : MonoBehaviour
     readonly Entry[] ledger =
     {
         new Entry { label = "Circuit continuity tested" },
-        new Entry { label = "Fault response decision" },
+        new Entry { label = "Fault / tolerance decision (2 - 8 ohm)" },
         new Entry { label = "Danger zone cleared (3 sentry posts)" },
         new Entry { label = "Danger radius and warning siren" },
         new Entry { label = "Pre-firing safety confirmation" },
@@ -88,6 +128,9 @@ public class BlastingSimulationManager : MonoBehaviour
         new Entry { label = "No procedure violations" }
     };
 
+    // Every runtime Texture2D / Sprite / Material / AudioClip, destroyed in OnDestroy().
+    readonly List<Object> runtimeAssets = new List<Object>();
+
     // scene objects
     Hot hGalv, hSiren, hKey, hHandle, hWires, hFace;
     readonly Hot[] hPosts = new Hot[3];
@@ -95,7 +138,7 @@ public class BlastingSimulationManager : MonoBehaviour
     Transform needle, keyObj, handleObj, wiresObj;
     GameObject misfireFx;
     Material mCoal, mFloor, mTimber, mSteel, mDark, mYellow, mLamp;
-    Mesh cubeMesh, cylMesh, sphMesh;
+    Mesh cubeMesh, cylMesh, sphMesh;   // Unity built-in primitive meshes: shared, never destroyed
     ParticleSystem dust;
     Texture2D softTex;
 
@@ -104,19 +147,24 @@ public class BlastingSimulationManager : MonoBehaviour
     AudioClip cClick, cOk, cBad, cSiren, cBoom, cTick, cBuzz;
 
     // ui
-    Sprite sprRound;
+    Sprite sprRound, sprOutline;
     Texture2D stripeTex;
     RectTransform rootRT, safeRT, menuBtnRT, cardPanel, certPanel;
     CanvasGroup toastGroup, cooldownGroup;
     TextMeshProUGUI phaseT, timerT, scoreT, objT, boardT, hintT, toastT, bigT, cdText;
-    Image flash, fade, cdFill;
+    Image flash, fade, cdFill, toastEdge, objGlow;
     GameObject cardRoot, certRoot;
     TextMeshProUGUI cardTag, cardText, cardResult;
     Button[] optBtn = new Button[3];
     TextMeshProUGUI[] optTxt = new TextMeshProUGUI[3];
     Button contBtn;
-    TextMeshProUGUI certStatus, certStats, certLedger, certSync;
-    Coroutine toastCo;
+    TextMeshProUGUI certStatus, certStats, certSync, certStampText;
+    Image certStampFrame, certSyncLed, certSyncPill;
+    readonly TextMeshProUGUI[] certRowBadge = new TextMeshProUGUI[8];
+    readonly Image[] certRowChip = new Image[8];
+    readonly List<PressFx> pressFx = new List<PressFx>();
+    Coroutine toastCo, flashCo;
+    float objGlowBoost;
     Rect lastSafe;
     int lastW, lastH;
 
@@ -130,14 +178,22 @@ public class BlastingSimulationManager : MonoBehaviour
         Time.timeScale = 1f;
         if (forcePortrait) Screen.orientation = ScreenOrientation.Portrait;
 
+        // Active Trainee ID from the Mine Dispatch Console; neutral fallbacks only.
+        string fallback = string.IsNullOrEmpty(traineeId) ? DefaultTraineeId : traineeId;
+        traineeId = PlayerPrefs.GetString(TraineeIdPrefKey, fallback);
+        if (string.IsNullOrEmpty(traineeId)) traineeId = fallback;
+        if (string.IsNullOrEmpty(traineeName)) traineeName = "OPERATOR";
+        liveOhm = 0f;
+
         SetupCamera();
         EnsureEventSystem();
         cubeMesh = Prim(PrimitiveType.Cube);
         cylMesh = Prim(PrimitiveType.Cylinder);
         sphMesh = Prim(PrimitiveType.Sphere);
-        sprRound = RoundSprite(64, 22, 22);
-        stripeTex = StripeTex();
-        softTex = SoftTex();
+        sprRound = TrackSprite(RoundSprite(64, 22, 22, 0f));
+        sprOutline = TrackSprite(RoundSprite(64, 22, 22, 3f));
+        stripeTex = Track(StripeTex());
+        softTex = Track(SoftTex());
         BuildAudio();
         BuildWorld();
         BuildHud();
@@ -157,6 +213,8 @@ public class BlastingSimulationManager : MonoBehaviour
         UpdateGuides();
         UpdateHint();
         UpdateHud();
+        UpdatePressFx(Time.unscaledDeltaTime);
+        UpdateObjectiveGlow(dt);
 
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) RequestExit();
     }
@@ -171,6 +229,30 @@ public class BlastingSimulationManager : MonoBehaviour
         float n = Time.time * 30f;
         Vector3 sh = new Vector3(Mathf.PerlinNoise(n, 0f) - 0.5f, Mathf.PerlinNoise(0f, n) - 0.5f, 0f) * shake * 2f;
         t.rotation = Quaternion.Euler(lookPitch + sh.y * 6f, baseYaw + lookYaw + sh.x * 6f, 0f);
+    }
+
+    void OnDestroy()
+    {
+        StopAllCoroutines();
+        if (sfx != null) sfx.Stop();
+        if (loopSrc != null) loopSrc.Stop();
+        for (int i = 0; i < runtimeAssets.Count; i++)
+            if (runtimeAssets[i] != null) Destroy(runtimeAssets[i]);
+        runtimeAssets.Clear();
+    }
+
+    T Track<T>(T asset) where T : Object
+    {
+        if (asset != null) runtimeAssets.Add(asset);
+        return asset;
+    }
+
+    Sprite TrackSprite(Sprite s)
+    {
+        if (s == null) return null;
+        runtimeAssets.Add(s.texture);
+        runtimeAssets.Add(s);
+        return s;
     }
 
     void SetupCamera()
@@ -216,7 +298,7 @@ public class BlastingSimulationManager : MonoBehaviour
     Mesh Prim(PrimitiveType t)
     {
         GameObject g = GameObject.CreatePrimitive(t);
-        Mesh m = g.GetComponent<MeshFilter>().sharedMesh;
+        Mesh m = g.GetComponent<MeshFilter>().sharedMesh;   // built-in resource mesh
         Destroy(g);
         return m;
     }
@@ -225,7 +307,7 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         Shader s = Shader.Find("Universal Render Pipeline/Lit");
         if (s == null) s = Shader.Find("Standard");
-        Material m = new Material(s);
+        Material m = Track(new Material(s));
         m.SetColor("_BaseColor", c);
         if (m.HasProperty("_Color")) m.SetColor("_Color", c);
         if (tex != null) { m.SetTexture("_BaseMap", tex); m.mainTexture = tex; }
@@ -288,7 +370,7 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         worldRoot = new GameObject("BlastingWorld").transform;
         Transform r = worldRoot;
-        Texture2D coal = NoiseTex(128, 0.04f, 0.2f, 7);
+        Texture2D coal = Track(NoiseTex(128, 0.04f, 0.2f, 7));
         mCoal = Mat(Color.white, coal, 0.2f);
         mFloor = Mat(new Color(0.6f, 0.6f, 0.62f), coal, 0.45f);
         mTimber = Mat(new Color(0.36f, 0.22f, 0.1f), null, 0.1f);
@@ -364,7 +446,7 @@ public class BlastingSimulationManager : MonoBehaviour
                    new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.8f, 0.15f), new GradientAlphaKey(0f, 1f) });
         col.color = gr;
         ParticleSystemRenderer pr = dg.GetComponent<ParticleSystemRenderer>();
-        Material pm = new Material(Shader.Find("Sprites/Default"));
+        Material pm = Track(new Material(Shader.Find("Sprites/Default")));
         pm.mainTexture = softTex;
         pr.sharedMaterial = pm;
     }
@@ -393,6 +475,7 @@ public class BlastingSimulationManager : MonoBehaviour
         BoxCollider bc = misfireFx.AddComponent<BoxCollider>();
         bc.size = new Vector3(0.9f, 0.9f, 0.6f);
         hFace = AddHot(misfireFx, "TAP: INSPECT THE MISFIRED HOLE", OnFaceTapped, mm);
+        hFace.glow = ColRed;
         misfireFx.SetActive(false);
     }
 
@@ -404,6 +487,18 @@ public class BlastingSimulationManager : MonoBehaviour
         GameObject b = Box("Galvanometer", r, p, new Vector3(0.62f, 0.46f, 0.3f), body);
         Material dial = Mat(new Color(0.9f, 0.92f, 0.85f), null, 0.2f, 0f, 0.7f);
         Box("Dial", r, p + new Vector3(0f, 0.03f, -0.155f), new Vector3(0.5f, 0.3f, 0.01f), dial);
+        // Green tolerance arc (2 - 8 ohm) painted on the dial face.
+        Material band = Mat(ColGreen, null, 0.2f, 0f, 0.6f);
+        float aMin = OhmToAngle(okMinOhm), aMax = OhmToAngle(okMaxOhm);
+        GameObject arcPivot = new GameObject("ToleranceBand");
+        arcPivot.transform.SetParent(r, false);
+        arcPivot.transform.localPosition = p + new Vector3(0f, -0.1f, -0.162f);
+        for (int i = 0; i <= 6; i++)
+        {
+            float a = Mathf.Lerp(aMin, aMax, i / 6f) * Mathf.Deg2Rad;
+            Vector3 off = new Vector3(-Mathf.Sin(a), Mathf.Cos(a), 0f) * 0.2f;
+            Obj("BandTick", arcPivot.transform, cubeMesh, off, new Vector3(0f, 0f, a * Mathf.Rad2Deg), new Vector3(0.022f, 0.012f, 0.004f), band);
+        }
         GameObject pivot = new GameObject("NeedlePivot");
         pivot.transform.SetParent(r, false);
         pivot.transform.localPosition = p + new Vector3(0f, -0.1f, -0.17f);
@@ -411,6 +506,12 @@ public class BlastingSimulationManager : MonoBehaviour
         needle = pivot.transform;
         needle.localRotation = Quaternion.Euler(0f, 0f, 50f);
         hGalv = AddHot(b, "TAP: TEST CIRCUIT CONTINUITY", OnGalvTapped, body);
+    }
+
+    // Needle angle for a resistance: 0 ohm = +50 deg (left stop), 12 ohm = -50 deg (right stop).
+    static float OhmToAngle(float ohm)
+    {
+        return Mathf.Lerp(50f, -50f, Mathf.Clamp01(ohm / 12f));
     }
 
     void BuildPostsAndSiren(Transform r)
@@ -478,14 +579,22 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         phase = p;
         phaseT.text = title;
-        objT.text = objective;
+        SetObjective(objective);
         UpdateBoard();
+    }
+
+    void SetObjective(string text)
+    {
+        objT.text = text;
+        objGlowBoost = 1f;   // the objective plate flares whenever the task changes
     }
 
     void Violation(string msg)
     {
         violations++;
         Sfx(cBad, 0.8f);
+        Buzz(Haptic.Invalid);
+        PulseFlash(ColRed, 0.22f, 0.45f);
         Toast("PROCEDURE ERROR: " + msg, ColRed, 3.2f);
         UpdateBoard();
     }
@@ -509,22 +618,50 @@ public class BlastingSimulationManager : MonoBehaviour
     IEnumerator CircuitTest()
     {
         busy = true;
+        circuitTesting = true;
         Guide();
+        Buzz(Haptic.Probe);   // test leads touch the terminals
         Toast("Testing lead-in wires... needle deflecting.", ColBlue, 2.5f);
         Sfx(cBuzz, 0.6f);
-        float target = Mathf.Lerp(50f, -50f, Mathf.Clamp01(circuitResistance / 12f));
-        for (float t = 0f; t < 1.8f; t += Time.deltaTime)
+
+        // Sweep, then a damped micro-fluctuation of +/- resistanceJitter that settles exactly
+        // on circuitResistance, like a real needle galvanometer finding its rest point.
+        const float sweep = 1.8f, settle = 1.4f;
+        float seed = Random.value * 100f;
+        for (float t = 0f; t < sweep + settle; t += Time.deltaTime)
         {
-            float wob = Mathf.Sin(t * 22f) * 6f * (1f - t / 1.8f);
-            needle.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(50f, target, t / 1.8f) + wob);
+            float jitterAmp;
+            float reading;
+            if (t < sweep)
+            {
+                float k = t / sweep;
+                float e = 1f - (1f - k) * (1f - k);
+                jitterAmp = resistanceJitter;
+                reading = Mathf.Lerp(12f, circuitResistance, e);
+            }
+            else
+            {
+                float k = Mathf.Clamp01((t - sweep) / settle);
+                jitterAmp = resistanceJitter * (1f - k) * (1f - k);
+                reading = circuitResistance;
+            }
+            float noise = (Mathf.PerlinNoise(seed, t * 9f) - 0.5f) * 2f;   // -1 .. 1
+            liveOhm = Mathf.Max(0f, reading + noise * jitterAmp);
+            needle.localRotation = Quaternion.Euler(0f, 0f, OhmToAngle(liveOhm));
+            UpdateBoard();
             yield return null;
         }
-        needle.localRotation = Quaternion.Euler(0f, 0f, target);
+        liveOhm = circuitResistance;
+        needle.localRotation = Quaternion.Euler(0f, 0f, OhmToAngle(circuitResistance));
+        circuitTesting = false;
+
         circuitOk = circuitResistance >= okMinOhm && circuitResistance <= okMaxOhm;
         Grade(L_CIRCUIT, circuitOk);
         Sfx(circuitOk ? cOk : cBad, 0.8f);
-        Toast(circuitOk ? "CONTINUITY PASSED: " + circuitResistance.ToString("0.0") + " ohm (normal)."
-                        : "CIRCUIT FAULT: " + circuitResistance.ToString("0.0") + " ohm is abnormal.",
+        Buzz(circuitOk ? Haptic.Success : Haptic.Alarm);
+        PulseFlash(circuitOk ? ColGreen : ColRed, 0.18f, 0.5f);
+        Toast(circuitOk ? "CONTINUITY PASSED: " + circuitResistance.ToString("0.0") + " ohm (inside " + Band() + ")."
+                        : "CIRCUIT FAULT: " + circuitResistance.ToString("0.0") + " ohm is outside " + Band() + ".",
               circuitOk ? ColGreen : ColRed, 3f);
         UpdateBoard();
         yield return new WaitForSeconds(2.2f);
@@ -533,19 +670,24 @@ public class BlastingSimulationManager : MonoBehaviour
         Quiz q = circuitOk
             ? new Quiz
             {
-                tag = "TACTICAL DECISION  |  CIRCUIT OK",
-                text = "The galvanometer reads " + circuitResistance.ToString("0.0") + " ohm, inside the expected range. What is the correct next step?",
-                opts = new[] { "Move everyone to safety and clear the danger zone before connecting the exploder", "Connect the exploder now and fire a test shot", "Skip clearance because the circuit is good" },
+                tag = "TACTICAL DECISION  |  CIRCUIT TOLERANCE",
+                text = "The galvanometer settles at " + circuitResistance.ToString("0.0") + " ohm. The approved tolerance band for this round is " + Band() + ". What does the reading tell you, and what is the next step?",
+                opts = new[]
+                {
+                    "Inside " + Band() + ": continuity is proven. Clear and guard the danger zone before connecting the exploder",
+                    "Above " + okMinOhm.ToString("0") + " ohm means earth leakage. Fire at once before it gets worse",
+                    "Any reading under " + okMaxOhm.ToString("0") + " ohm means the face is safe, so clearance can be skipped"
+                },
                 ok = 0,
-                why = "A good circuit does not make the face safe. Clear and guard the danger zone first, then connect and fire from the shelter."
+                why = "A reading inside " + Band() + " proves the detonator circuit is continuous with no break or short. It says nothing about people: clear and guard the danger zone first, then connect and fire from the shelter."
             }
             : new Quiz
             {
                 tag = "TACTICAL DECISION  |  CIRCUIT FAULT",
-                text = "The reading of " + circuitResistance.ToString("0.0") + " ohm is outside the expected range (break or earth leak). What do you do?",
+                text = "The reading of " + circuitResistance.ToString("0.0") + " ohm is outside the " + Band() + " tolerance band (open circuit or earth leakage). What do you do?",
                 opts = new[] { "Do not fire. Keep the exploder disconnected and trace the fault", "Fire anyway: most holes will still go off", "Add more explosive to compensate" },
                 ok = 0,
-                why = "A faulty circuit can cause misfires. Never fire it; locate and repair the fault with the exploder disconnected."
+                why = "Outside " + Band() + " the circuit is faulty and can misfire. Never fire it; locate and repair the fault with the exploder disconnected, then re-test."
             };
         Ask(q, ok =>
         {
@@ -553,6 +695,11 @@ public class BlastingSimulationManager : MonoBehaviour
             UpdateBoard();
             StartPhase2();
         });
+    }
+
+    string Band()
+    {
+        return okMinOhm.ToString("0.#") + " - " + okMaxOhm.ToString("0.#") + " ohm";
     }
 
     // ---------- phase 2 ----------
@@ -573,11 +720,13 @@ public class BlastingSimulationManager : MonoBehaviour
         hPosts[i].glow = ColGreen;
         postsCleared++;
         Sfx(cOk, 0.6f);
+        Buzz(Haptic.Clear);
+        PulseFlash(ColGreen, 0.14f, 0.4f);
         Toast("Sentry post " + (char)('A' + i) + ": area clear (" + postsCleared + "/3)", ColGreen, 2f);
         if (postsCleared == 3)
         {
             Grade(L_CLEAR, true);
-            objT.text = "All posts clear. TAP the siren to give the warning signal.";
+            SetObjective("All posts clear. TAP the siren to give the warning signal.");
             Guide(hSiren);
         }
         UpdateBoard();
@@ -595,11 +744,13 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         busy = true;
         Guide();
+        StopFlash();
+        Buzz(Haptic.Alarm);
         loopSrc.clip = cSiren; loopSrc.volume = 0.7f; loopSrc.Play();
         Toast("WARNING SIREN: Clear all persons beyond the danger radius!", ColYellow, 3.5f);
         for (float t = 0f; t < 3.5f; t += Time.deltaTime)
         {
-            flash.color = new Color(1f, 0.15f, 0.05f, 0.12f * (0.5f + 0.5f * Mathf.Sin(t * 8f)));
+            flash.color = new Color(ColRed.r, ColRed.g, ColRed.b, 0.12f * (0.5f + 0.5f * Mathf.Sin(t * 8f)));
             yield return null;
         }
         flash.color = Color.clear;
@@ -644,7 +795,10 @@ public class BlastingSimulationManager : MonoBehaviour
         Guide();
         Vector3 a = keyObj.localPosition, b = new Vector3(a.x, a.y, -11.05f);
         for (float t = 0f; t < 0.5f; t += Time.deltaTime) { keyObj.localPosition = Vector3.Lerp(a, b, t / 0.5f); yield return null; }
+        keyObj.localPosition = b;
         Sfx(cClick, 1f);
+        Buzz(Haptic.KeyTurn);
+        PulseFlash(ColYellow, 0.14f, 0.4f);
         keyIn = true;
         busy = false;
         UpdateBoard();
@@ -661,7 +815,7 @@ public class BlastingSimulationManager : MonoBehaviour
         {
             preFireOk = true;
             Grade(L_PREFIRE, ok);
-            objT.text = "TAP the firing handle to detonate.";
+            SetObjective("TAP the firing handle to detonate.");
             Guide(hHandle);
         });
     }
@@ -683,12 +837,16 @@ public class BlastingSimulationManager : MonoBehaviour
         {
             bigT.text = i.ToString();
             Sfx(cTick, 1f);
+            Buzz(Haptic.Tick);
             yield return new WaitForSeconds(0.9f);
         }
         bigT.text = "";
         for (float t = 0f; t < 0.25f; t += Time.deltaTime) { handleObj.localRotation = Quaternion.Euler(Mathf.Lerp(0f, 55f, t / 0.25f), 0f, 0f); yield return null; }
 
+        // Detonation: white flash + boom + heavy rumble haptic + camera shake, all on one frame.
+        StopFlash();
         Sfx(cBoom, 1f);
+        Buzz(Haptic.Detonation);
         shake = 0.5f;
         flash.color = new Color(1f, 0.95f, 0.8f, 0.9f);
         dust.Play();
@@ -700,12 +858,15 @@ public class BlastingSimulationManager : MonoBehaviour
         yield return new WaitForSeconds(2.5f);
         RenderSettings.fogDensity = 0.04f;
 
+        // Misfire lockdown: crimson pulse + alarm buzz + alarm haptic.
         Sfx(cBad, 1f);
+        Buzz(Haptic.Alarm);
+        PulseFlash(ColRed, 0.35f, 0.9f);
         misfireFx.SetActive(true);
         Toast("BLAST COMPLETE. WARNING: Misfire detected on charge #3!", ColRed, 4f);
         yield return new WaitForSeconds(2.5f);
         busy = false;
-        SetPhase(Phase.Misfire, "PHASE 4  |  MISFIRE PROTOCOL", "Disconnect the lead-in wires and short-circuit them at the exploder.");
+        SetPhase(Phase.Misfire, "PHASE 4  |  MISFIRE LOCKDOWN", "Disconnect the lead-in wires and short-circuit them at the exploder.");
         Guide(hWires);
     }
 
@@ -730,11 +891,13 @@ public class BlastingSimulationManager : MonoBehaviour
         Guide();
         wiresObj.localScale = new Vector3(0.2f, 0.05f, 0.1f);
         Sfx(cOk, 0.8f);
+        Buzz(Haptic.Clamp);
+        PulseFlash(ColGreen, 0.16f, 0.45f);
         Toast("Wires disconnected and short-circuited. Key removed.", ColGreen, 3f);
         cooldownLeft = cooldownSeconds;
         cooling = true;
         cooldownGroup.alpha = 1f;
-        objT.text = "Statutory waiting period in progress. Stay in the shelter. Do NOT approach the face.";
+        SetObjective("Statutory waiting period in progress. Stay in the shelter. Do NOT approach the face.");
         UpdateBoard();
     }
 
@@ -742,7 +905,7 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         if (!cooling) return;
         cooldownLeft -= dt;
-        float f = Mathf.Clamp01(1f - cooldownLeft / cooldownSeconds);
+        float f = Mathf.Clamp01(1f - cooldownLeft / Mathf.Max(0.01f, cooldownSeconds));
         cdFill.fillAmount = f;
         int s = Mathf.CeilToInt(Mathf.Max(0f, cooldownLeft));
         cdText.text = "WAITING PERIOD  " + (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
@@ -750,10 +913,12 @@ public class BlastingSimulationManager : MonoBehaviour
         cooling = false; cooled = true;
         cooldownGroup.alpha = 0f;
         Sfx(cOk, 0.8f);
+        Buzz(Haptic.Success);
+        PulseFlash(ColGreen, 0.16f, 0.45f);
         Toast("Waiting period complete. You may now inspect the face.", ColGreen, 3f);
         camGoal = new Vector3(0f, 1.65f, 8.5f);
         baseYawGoal = 0f; lookYaw = 0f; lookPitch = 0f;
-        objT.text = "Approach the face. TAP the misfired hole to inspect it.";
+        SetObjective("Approach the face. TAP the misfired hole to inspect it.");
         Guide(hFace);
         UpdateBoard();
     }
@@ -811,17 +976,20 @@ public class BlastingSimulationManager : MonoBehaviour
         string s = "";
         if (!cardOpen && !certOpen && Physics.Raycast(cam.transform.position, cam.transform.forward, out RaycastHit hit, 40f) && hots.TryGetValue(hit.collider, out Hot h))
             s = h.hint;
-        hintT.text = s;
+        if (hintT.text != s) hintT.text = s;
     }
 
     void UpdateBoard()
     {
-        string circ = !ledger[L_CIRCUIT].tried ? "<color=#9FB0C4>NOT TESTED" : (circuitOk ? "<color=#40D173>" + circuitResistance.ToString("0.0") + " ohm OK" : "<color=#F2594D>" + circuitResistance.ToString("0.0") + " ohm FAULT");
-        string area = "<color=" + (postsCleared == 3 ? "#40D173" : "#FCC721") + ">posts " + postsCleared + "/3";
-        string siren = sirenDone ? "<color=#40D173>SOUNDED" : "<color=#9FB0C4>OFF";
-        string exp = fired ? "<color=#F2594D>FIRED" : (keyIn ? "<color=#FCC721>ARMED" : "<color=#9FB0C4>SAFE");
-        string mis = !fired ? "<color=#9FB0C4>-" : (cooled ? "<color=#40D173>WAIT DONE" : (shorted ? "<color=#FCC721>COOLING" : "<color=#F2594D>HOLE #3"));
-        string err = violations == 0 ? "<color=#40D173>0" : "<color=#F2594D>" + violations;
+        string circ;
+        if (circuitTesting) circ = "<color=#38BDF8>" + liveOhm.ToString("0.00") + " ohm ...";
+        else if (!ledger[L_CIRCUIT].tried) circ = "<color=#9FB0C4>NOT TESTED";
+        else circ = circuitOk ? "<color=#2ED573>" + circuitResistance.ToString("0.0") + " ohm OK" : "<color=#EB4D4B>" + circuitResistance.ToString("0.0") + " ohm FAULT";
+        string area = "<color=" + (postsCleared == 3 ? "#2ED573" : "#FCC721") + ">posts " + postsCleared + "/3";
+        string siren = sirenDone ? "<color=#2ED573>SOUNDED" : "<color=#9FB0C4>OFF";
+        string exp = fired ? "<color=#EB4D4B>FIRED" : (keyIn ? "<color=#FCC721>ARMED" : "<color=#9FB0C4>SAFE");
+        string mis = !fired ? "<color=#9FB0C4>-" : (cooled ? "<color=#2ED573>WAIT DONE" : (shorted ? "<color=#FCC721>COOLING" : "<color=#EB4D4B>HOLE #3"));
+        string err = violations == 0 ? "<color=#2ED573>0" : "<color=#EB4D4B>" + violations;
         boardT.text = "CIRCUIT<pos=42%>" + circ + "</color>\nAREA<pos=42%>" + area + "</color>\nSIREN<pos=42%>" + siren + "</color>\nEXPLODER<pos=42%>" + exp + "</color>\nMISFIRE<pos=42%>" + mis + "</color>\nERRORS<pos=42%>" + err + "</color>";
     }
 
@@ -830,6 +998,17 @@ public class BlastingSimulationManager : MonoBehaviour
         int s = Mathf.FloorToInt(elapsed);
         timerT.text = (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
         scoreT.text = "SCORE " + Score() + " / " + ledger.Length;
+    }
+
+    // Active-objective border glow: steady amber breathing, flaring when the task changes.
+    void UpdateObjectiveGlow(float dt)
+    {
+        if (objGlow == null) return;
+        objGlowBoost = Mathf.MoveTowards(objGlowBoost, 0f, dt * 0.8f);
+        float breathe = 0.5f + 0.5f * Mathf.Sin(Time.time * 3f);
+        Color c = ColYellow;
+        c.a = phase == Phase.Debrief ? 0f : Mathf.Clamp01(0.18f + 0.22f * breathe + 0.6f * objGlowBoost);
+        objGlow.color = c;
     }
 
     // =================================================================
@@ -870,12 +1049,14 @@ public class BlastingSimulationManager : MonoBehaviour
         if (Physics.Raycast(ray, out RaycastHit hit, 40f) && hots.TryGetValue(hit.collider, out Hot h)) { Sfx(cClick, 0.5f); h.tap(); }
     }
 
+    // Shared by the on-screen MENU button and the Android BACK key.
     void RequestExit()
     {
         if (certOpen) return;
         if (Time.unscaledTime - lastBack < 2f) { LoadMenu(); return; }
         lastBack = Time.unscaledTime;
-        Toast("Press BACK again to return to Dispatch", ColYellow, 2f);
+        Buzz(Haptic.Tick);
+        Toast("Tap MENU or BACK again to return to Dispatch", ColYellow, 2f);
     }
 
     void LoadMenu()
@@ -898,7 +1079,7 @@ public class BlastingSimulationManager : MonoBehaviour
         cardMap = new[] { 0, 1, 2 };
         for (int i = 2; i > 0; i--) { int j = Random.Range(0, i + 1); int t = cardMap[i]; cardMap[i] = cardMap[j]; cardMap[j] = t; }
         float w = Mathf.Min(980f, rootRT.rect.width - 48f);
-        cardPanel.sizeDelta = new Vector2(w, 800f);
+        cardPanel.sizeDelta = new Vector2(w, 820f);
         cardTag.text = q.tag;
         cardText.text = q.text;
         cardResult.text = "";
@@ -909,15 +1090,18 @@ public class BlastingSimulationManager : MonoBehaviour
         }
         contBtn.gameObject.SetActive(false);
         cardRoot.SetActive(true);
+        Buzz(Haptic.Tick);
     }
 
     void PickOption(int slot)
     {
+        if (!cardOpen || contBtn.gameObject.activeSelf) return;
         bool ok = cardMap[slot] == cardQuiz.ok;
         cardOk = ok;
         Sfx(ok ? cOk : cBad, 0.8f);
+        Buzz(ok ? Haptic.Success : Haptic.Failure);
         foreach (Button b in optBtn) b.gameObject.SetActive(false);
-        cardResult.text = (ok ? "<color=#40D173><b>CORRECT</b></color>\n" : "<color=#F2594D><b>INCORRECT</b></color>\n") + cardQuiz.why;
+        cardResult.text = (ok ? "<color=#2ED573><b>CORRECT</b></color>\n" : "<color=#EB4D4B><b>INCORRECT</b></color>\n") + cardQuiz.why;
         contBtn.gameObject.SetActive(true);
     }
 
@@ -939,42 +1123,111 @@ public class BlastingSimulationManager : MonoBehaviour
     {
         int sc = Score();
         float pct = sc / (float)ledger.Length;
+        int pctInt = Mathf.RoundToInt(pct * 100f);
         bool pass = pct >= passPercent;
-        certStatus.text = pass ? "<color=#40D173>PASS  -  COMPETENT</color>" : "<color=#F2594D>FAIL  -  RETRAIN REQUIRED</color>";
+        Color verdict = pass ? ColGreen : ColRed;
+
+        certStampText.text = pass ? "PASS" : "FAIL";
+        certStampText.color = verdict;
+        certStampFrame.color = verdict;
+        certStatus.text = pass ? "<color=#2ED573>COMPETENT  -  CLEARED FOR SUPERVISED SHOTFIRING PRACTICE</color>"
+                               : "<color=#EB4D4B>NOT YET COMPETENT  -  RETRAINING REQUIRED</color>";
+
         int s = Mathf.FloorToInt(elapsed);
-        certStats.text = "TRAINEE<pos=30%>" + traineeName + "  (" + traineeId + ")\nDRILL TIME<pos=30%>" + (s / 60).ToString("00") + ":" + (s % 60).ToString("00") +
-                         "\nSCORE<pos=30%>" + sc + " / " + ledger.Length + "  (" + Mathf.RoundToInt(pct * 100f) + "%)\nERRORS<pos=30%>" + violations;
-        string rows = "";
-        foreach (Entry e in ledger)
-            rows += e.label + "<pos=84%>" + (e.pts > 0 ? "<color=#40D173>[OK]" : "<color=#F2594D>[X]") + "</color>\n";
-        certLedger.text = rows;
-        certSync.text = SyncResult(sc, ledger.Length);
-        certPanel.sizeDelta = new Vector2(Mathf.Min(990f, rootRT.rect.width - 24f), 1280f);
+        certStats.text =
+            "TRAINEE ID<pos=34%><b>" + traineeId + "</b>   <color=#9FB0C4>(" + traineeName + ")</color>\n" +
+            "SCENARIO<pos=34%>02  -  CONTROLLED BLASTING & MISFIRE\n" +
+            "FINAL SCORE<pos=34%><b>" + sc + " / " + ledger.Length + "</b>   <color=#" + (pass ? "2ED573" : "EB4D4B") + "><b>" + pctInt + "%</b></color>   <color=#9FB0C4>(pass mark " + Mathf.RoundToInt(passPercent * 100f) + "%)</color>\n" +
+            "DRILL TIME<pos=34%>" + (s / 60).ToString("00") + ":" + (s % 60).ToString("00") + "   |   ERRORS  " + violations + "\n" +
+            "ISSUED<pos=34%>" + System.DateTime.Now.ToString("dd MMM yyyy  HH:mm");
+
+        for (int i = 0; i < ledger.Length && i < certRowBadge.Length; i++)
+        {
+            bool ok = ledger[i].pts > 0;
+            certRowBadge[i].text = ok ? "[PASS]" : "[FAIL]";
+            certRowBadge[i].color = ok ? ColGreen : ColRed;
+            certRowChip[i].color = ok ? ColGreen : ColRed;
+        }
+
+        bool cloud;
+        string sync = SyncResult(sc, ledger.Length, pctInt, pass, out cloud);
+        certSync.text = (cloud ? "CLOUD SYNCED  -  " : "OFFLINE  -  ") + sync;
+        certSync.color = cloud ? ColGreen : ColYellow;
+        certSyncLed.color = cloud ? ColGreen : ColYellow;
+        certSyncPill.color = cloud ? new Color(0.18f, 0.835f, 0.451f, 0.12f) : new Color(0.988f, 0.78f, 0.129f, 0.12f);
+
+        certPanel.sizeDelta = new Vector2(Mathf.Min(990f, rootRT.rect.width - 24f), Mathf.Min(1320f, rootRT.rect.height - 40f));
         certRoot.SetActive(true);
         certOpen = true;
+
+        // Certificate issued: flash + chime + haptic signature.
         Sfx(pass ? cOk : cBad, 1f);
+        Buzz(pass ? Haptic.Success : Haptic.Failure);
+        PulseFlash(verdict, 0.25f, 0.7f);
+        StartCoroutine(PopPanel(certPanel));
     }
 
-    string SyncResult(int sc, int total)
+    // Saves locally, then hands the result to BackendSync with the scenario code.
+    string SyncResult(int sc, int total, int pct, bool pass, out bool cloud)
     {
+        cloud = false;
         PlayerPrefs.SetInt("CMVR_Blasting_Score", sc);
         PlayerPrefs.SetInt("CMVR_Blasting_Max", total);
+        PlayerPrefs.SetInt("CMVR_Blasting_Pct", pct);
+        PlayerPrefs.SetInt("CMVR_Blasting_Pass", pass ? 1 : 0);
+        PlayerPrefs.SetFloat("CMVR_Blasting_Time", elapsed);
+        PlayerPrefs.SetString("CMVR_Blasting_TraineeId", traineeId);
+        PlayerPrefs.SetString(LastScenarioPrefKey, scenarioCode);
         PlayerPrefs.Save();
         try
         {
             System.Type t = System.Type.GetType("BackendSync");
             if (t == null) return "Saved on this device. Backend not in this build.";
-            const System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            const System.Reflection.BindingFlags sf = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            const System.Reflection.BindingFlags inf = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
             object inst = null;
-            System.Reflection.PropertyInfo pi = t.GetProperty("Instance", bf);
-            if (pi != null) inst = pi.GetValue(null);
-            else { System.Reflection.FieldInfo fi = t.GetField("Instance", bf); if (fi != null) inst = fi.GetValue(null); }
-            System.Reflection.MethodInfo mi = t.GetMethod("SaveAndSyncScore");
-            if (inst == null || mi == null) return "Saved on this device. Backend not ready.";
-            mi.Invoke(inst, new object[] { sc, total });
-            return "Result sent to the training record.";
+            System.Reflection.PropertyInfo pi = t.GetProperty("Instance", sf);
+            if (pi != null) inst = pi.GetValue(null, null);
+            else { System.Reflection.FieldInfo fi = t.GetField("Instance", sf); if (fi != null) inst = fi.GetValue(null); }
+            if (inst == null) return "Saved on this device. Backend not ready.";
+
+            // Context first, so even the classic 2-argument call is attributed correctly.
+            SetStringMembers(t, inst, inf, new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, traineeId);
+            SetStringMembers(t, inst, inf, new[] { "scenario", "Scenario", "scenarioId", "ScenarioId", "scenarioCode", "ScenarioCode", "mode", "Mode" }, scenarioCode);
+
+            // Prefer a scenario-aware overload when the backend offers one.
+            System.Reflection.MethodInfo m3a = null, m3b = null, m2 = null;
+            foreach (System.Reflection.MethodInfo m in t.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            {
+                if (m.Name != "SaveAndSyncScore") continue;
+                System.Reflection.ParameterInfo[] ps = m.GetParameters();
+                if (ps.Length == 3 && ps[0].ParameterType == typeof(int) && ps[1].ParameterType == typeof(int) && ps[2].ParameterType == typeof(string)) m3a = m;
+                else if (ps.Length == 3 && ps[0].ParameterType == typeof(string) && ps[1].ParameterType == typeof(int) && ps[2].ParameterType == typeof(int)) m3b = m;
+                else if (ps.Length == 2 && ps[0].ParameterType == typeof(int) && ps[1].ParameterType == typeof(int)) m2 = m;
+            }
+            if (m3a != null) m3a.Invoke(inst, new object[] { sc, total, scenarioCode });
+            else if (m3b != null) m3b.Invoke(inst, new object[] { scenarioCode, sc, total });
+            else if (m2 != null) m2.Invoke(inst, new object[] { sc, total });
+            else return "Saved on this device. BackendSync has no SaveAndSyncScore.";
+            cloud = true;
+            return "Result sent to the training record (" + scenarioCode + ", " + sc + "/" + total + ", " + pct + "%).";
         }
-        catch (System.Exception e) { return "Saved on this device. Sync failed: " + e.Message; }
+        catch (System.Exception e)
+        {
+            System.Exception inner = e.InnerException;
+            return "Saved on this device. Sync failed: " + (inner != null ? inner.Message : e.Message);
+        }
+    }
+
+    static void SetStringMembers(System.Type t, object inst, System.Reflection.BindingFlags bf, string[] names, string value)
+    {
+        foreach (string n in names)
+        {
+            System.Reflection.FieldInfo fi = t.GetField(n, bf);
+            if (fi != null && fi.FieldType == typeof(string) && !fi.IsInitOnly) { fi.SetValue(inst, value); continue; }
+            System.Reflection.PropertyInfo pi = t.GetProperty(n, bf);
+            if (pi != null && pi.PropertyType == typeof(string) && pi.CanWrite) pi.SetValue(inst, value, null);
+        }
     }
 
     // =================================================================
@@ -989,6 +1242,7 @@ public class BlastingSimulationManager : MonoBehaviour
         CanvasScaler sc = cg.AddComponent<CanvasScaler>();
         sc.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         sc.referenceResolution = new Vector2(1080f, 1920f);
+        sc.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
         sc.matchWidthOrHeight = 0.5f;
         cg.AddComponent<GraphicRaycaster>();
         rootRT = (RectTransform)cg.transform;
@@ -1000,21 +1254,25 @@ public class BlastingSimulationManager : MonoBehaviour
         // top bar
         Image bar = Pnl("TopBar", s, ColPanel);
         Strip(bar.rectTransform, 24, 24, 16, 150);
+        Rivets(bar.rectTransform, 12f);
         RawImage st = Stripe(bar.transform, 12);
         BottomStrip(st.rectTransform, 22, 22, 12, 12);
         phaseT = Txt(bar.transform, "PHASE 1  |  CIRCUIT CONTINUITY", 38, ColYellow, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
         Strip(phaseT.rectTransform, 30, 300, 52, 56);
-        TextMeshProUGUI t1 = Txt(bar.transform, "SCENARIO 02  |  CONTROLLED BLASTING & MISFIRE", 22, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        TextMeshProUGUI t1 = Txt(bar.transform, "SCENARIO 02  |  BLASTING & MISFIRE  |  TRAINEE " + traineeId, 22, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
         Strip(t1.rectTransform, 30, 300, 14, 34);
-        timerT = Txt(bar.transform, "00:00", 46, Color.white, TextAlignmentOptions.MidlineRight, FontStyles.Bold, false);
+        timerT = Txt(bar.transform, "00:00", 46, ColBlue, TextAlignmentOptions.MidlineRight, FontStyles.Bold, false);
         Fixed(timerT.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-26, -12), new Vector2(260, 60));
         scoreT = Txt(bar.transform, "SCORE 0 / 8", 24, ColBlue, TextAlignmentOptions.MidlineRight, FontStyles.Bold, false);
         Fixed(scoreT.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-26, -76), new Vector2(260, 34));
 
-        // objective
+        // objective (with breathing amber border glow)
         Image ob = Pnl("Objective", s, ColPanel);
         Strip(ob.rectTransform, 24, 24, 182, 104);
-        Image chip = Pnl("Chip", ob.transform, new Color(0.99f, 0.78f, 0.13f, 0.2f));
+        objGlow = NewImg("ObjectiveGlow", ob.transform, new Color(ColYellow.r, ColYellow.g, ColYellow.b, 0.3f));
+        objGlow.sprite = sprOutline; objGlow.type = Image.Type.Sliced;
+        Fill(objGlow.rectTransform, -2, -2, -2, -2);
+        Image chip = Pnl("Chip", ob.transform, new Color(0.988f, 0.78f, 0.129f, 0.2f));
         Fixed(chip.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(18, 0), new Vector2(170, 44));
         TextMeshProUGUI ct = Txt(chip.transform, "OBJECTIVE", 22, ColYellow, TextAlignmentOptions.Center, FontStyles.Bold, true);
         Fill(ct.rectTransform, 4, 2, 4, 2);
@@ -1024,16 +1282,16 @@ public class BlastingSimulationManager : MonoBehaviour
         // blast console board
         Image bd = Pnl("Board", s, ColPanel);
         Fixed(bd.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(24, -302), new Vector2(430, 224));
-        TextMeshProUGUI bt = Txt(bd.transform, "BLAST CONSOLE", 22, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false);
+        TextMeshProUGUI bt = Txt(bd.transform, "BLAST CONSOLE", 22, ColBlue, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false);
         Strip(bt.rectTransform, 20, 20, 10, 32);
         boardT = Txt(bd.transform, "", 25, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, false);
         boardT.lineSpacing = 8f;
         Fill(boardT.rectTransform, 20, 8, 12, 48);
 
-        // menu button
-        Button mb = Btn("MenuBtn", s, "MENU", new Color(0.30f, 0.12f, 0.12f, 0.95f), 22, RequestExit);
+        // menu button (48 dp minimum)
+        Button mb = Btn("MenuBtn", s, "MENU", ColRedBtn, 26, RequestExit);
         menuBtnRT = (RectTransform)mb.transform;
-        Fixed(menuBtnRT, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-24, -302), new Vector2(130, 56));
+        Fixed(menuBtnRT, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-24, -302), new Vector2(170, TouchMin));
 
         // crosshair + hint
         Image dot = NewImg("Cross", s, new Color(1f, 1f, 1f, 0.7f));
@@ -1046,7 +1304,7 @@ public class BlastingSimulationManager : MonoBehaviour
         Fixed(cd.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 250), new Vector2(940, 100));
         cooldownGroup = cd.gameObject.AddComponent<CanvasGroup>();
         cooldownGroup.alpha = 0f; cooldownGroup.blocksRaycasts = false;
-        cdText = Txt(cd.transform, "", 28, ColYellow, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        cdText = Txt(cd.transform, "", 28, ColBlue, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
         Strip(cdText.rectTransform, 24, 24, 10, 42);
         Image track = NewImg("Track", cd.transform, new Color(1f, 1f, 1f, 0.12f));
         BottomStrip(track.rectTransform, 24, 24, 16, 20);
@@ -1058,12 +1316,17 @@ public class BlastingSimulationManager : MonoBehaviour
         cdFill.fillAmount = 0f;
 
         // toast
-        Image ts = Pnl("Toast", s, new Color(0.10f, 0.14f, 0.20f, 0.97f));
+        Image ts = Pnl("Toast", s, new Color(0.051f, 0.059f, 0.071f, 0.97f));
         Fixed(ts.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 130), new Vector2(940, 96));
         toastGroup = ts.gameObject.AddComponent<CanvasGroup>();
         toastGroup.alpha = 0f; toastGroup.blocksRaycasts = false;
+        toastEdge = NewImg("ToastEdge", ts.transform, ColYellow);
+        toastEdge.rectTransform.anchorMin = new Vector2(0f, 0f);
+        toastEdge.rectTransform.anchorMax = new Vector2(0f, 1f);
+        toastEdge.rectTransform.offsetMin = new Vector2(0f, 12f);
+        toastEdge.rectTransform.offsetMax = new Vector2(8f, -12f);
         toastT = Txt(ts.transform, "", 27, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true);
-        Fill(toastT.rectTransform, 20, 6, 20, 6);
+        Fill(toastT.rectTransform, 24, 6, 20, 6);
 
         // big countdown, flash, fade (root level)
         bigT = Txt(rootRT, "", 220, ColYellow, TextAlignmentOptions.Center, FontStyles.Bold, false);
@@ -1084,10 +1347,11 @@ public class BlastingSimulationManager : MonoBehaviour
         Image dim = NewImg("Dim", cardRoot.transform, new Color(0f, 0f, 0f, 0.75f));
         Fill(dim.rectTransform, 0, 0, 0, 0);
         dim.raycastTarget = true;
-        Image panel = Pnl("Panel", cardRoot.transform, new Color(0.06f, 0.09f, 0.13f, 0.99f));
+        Image panel = Pnl("Panel", cardRoot.transform, new Color(0.051f, 0.059f, 0.071f, 0.99f));
         panel.raycastTarget = true;
         cardPanel = panel.rectTransform;
-        Fixed(cardPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(980, 800));
+        Fixed(cardPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(980, 820));
+        Rivets(cardPanel, 16f);
         RawImage st = Stripe(panel.transform, 14);
         Strip(st.rectTransform, 22, 22, 14, 14);
 
@@ -1099,56 +1363,247 @@ public class BlastingSimulationManager : MonoBehaviour
         {
             int slot = i;
             optBtn[i] = Btn("Opt" + i, panel.transform, "", ColPanel2, 27, () => PickOption(slot));
-            Strip((RectTransform)optBtn[i].transform, 36, 36, 340 + i * 142, 128);
+            Strip((RectTransform)optBtn[i].transform, 36, 36, 330 + i * 140, 128);
             optTxt[i] = optBtn[i].GetComponentInChildren<TextMeshProUGUI>();
             optTxt[i].alignment = TextAlignmentOptions.MidlineLeft;
+            optTxt[i].fontStyle = FontStyles.Normal;
+            optTxt[i].textWrappingMode = TextWrappingModes.Normal;
             Fill(optTxt[i].rectTransform, 22, 6, 22, 6);
         }
         cardResult = Txt(panel.transform, "", 29, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true);
         Strip(cardResult.rectTransform, 36, 36, 330, 300);
-        contBtn = Btn("Continue", panel.transform, "CONTINUE", new Color(0.17f, 0.55f, 0.32f, 1f), 30, CloseCard);
-        BottomStrip((RectTransform)contBtn.transform, 260, 260, 36, 92);
+        contBtn = Btn("Continue", panel.transform, "CONTINUE", ColGreenBtn, 30, CloseCard);
+        BottomStrip((RectTransform)contBtn.transform, 240, 240, 30, TouchMin);
         cardRoot.SetActive(false);
     }
 
+    // DGMS Competency Assessment Certificate (matches Scenario 01's debrief layout language).
     void BuildCert()
     {
         certRoot = new GameObject("Certificate", typeof(RectTransform));
         certRoot.transform.SetParent(rootRT, false);
         Fill((RectTransform)certRoot.transform, 0, 0, 0, 0);
-        Image dim = NewImg("Dim", certRoot.transform, new Color(0f, 0f, 0f, 0.82f));
+        Image dim = NewImg("Dim", certRoot.transform, new Color(0.01f, 0.012f, 0.015f, 0.9f));
         Fill(dim.rectTransform, 0, 0, 0, 0);
         dim.raycastTarget = true;
-        Image panel = Pnl("Panel", certRoot.transform, new Color(0.06f, 0.09f, 0.13f, 0.99f));
+        Image panel = Pnl("Panel", certRoot.transform, new Color(0.051f, 0.059f, 0.071f, 0.99f));
         panel.raycastTarget = true;
         certPanel = panel.rectTransform;
-        Fixed(certPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(990, 1280));
+        Fixed(certPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(990, 1320));
+        Rivets(certPanel, 16f);
         Transform p = panel.transform;
         RawImage st = Stripe(p, 16);
         Strip(st.rectTransform, 22, 22, 16, 16);
-        TextMeshProUGUI t = Txt(p, "BLASTING & MISFIRE DRILL", 46, ColYellow, TextAlignmentOptions.Center, FontStyles.Bold, true);
-        Strip(t.rectTransform, 30, 30, 48, 64);
-        TextMeshProUGUI t2 = Txt(p, "DEBRIEF CERTIFICATE (TRAINING SIMULATION)", 24, ColMuted, TextAlignmentOptions.Center, FontStyles.Bold, true);
-        Strip(t2.rectTransform, 30, 30, 118, 34);
-        certStatus = Txt(p, "", 48, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true);
-        Strip(certStatus.rectTransform, 30, 30, 170, 70);
-        certStats = Txt(p, "", 27, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, false);
-        certStats.lineSpacing = 12f;
-        Strip(certStats.rectTransform, 50, 40, 270, 170);
-        TextMeshProUGUI lh = Txt(p, "PROCEDURE CHECKLIST", 22, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false);
-        Strip(lh.rectTransform, 50, 40, 462, 34);
-        certLedger = Txt(p, "", 25, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, false);
-        certLedger.lineSpacing = 14f;
-        Strip(certLedger.rectTransform, 50, 40, 504, 400);
-        certSync = Txt(p, "", 22, ColBlue, TextAlignmentOptions.Center, FontStyles.Normal, true);
-        Strip(certSync.rectTransform, 40, 40, 920, 40);
-        TextMeshProUGUI note = Txt(p, "Wording follows DGMS-aligned practice for training. It is not an official certificate.", 20, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true);
-        Strip(note.rectTransform, 40, 40, 964, 34);
-        Button save = Btn("Save", p, "SAVE & RETURN TO DISPATCH", new Color(0.17f, 0.55f, 0.32f, 1f), 30, LoadMenu);
-        BottomStrip((RectTransform)save.transform, 60, 60, 112, 90);
-        Button retry = Btn("Retry", p, "RETRY DRILL", new Color(0.20f, 0.45f, 0.70f, 1f), 28, () => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
-        BottomStrip((RectTransform)retry.transform, 60, 60, 12, 86);
+
+        TextMeshProUGUI org = Txt(p, "DIRECTORATE GENERAL OF MINES SAFETY  -  TRAINING SIMULATION", 20, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        Strip(org.rectTransform, 40, 320, 46, 28);
+        TextMeshProUGUI t = Txt(p, "DGMS COMPETENCY ASSESSMENT CERTIFICATE", 38, ColYellow, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        Strip(t.rectTransform, 40, 320, 78, 56);
+        TextMeshProUGUI t2 = Txt(p, "SCENARIO 02  |  CONTROLLED BLASTING & MISFIRE PROTOCOL", 23, ColBlue, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        Strip(t2.rectTransform, 40, 320, 136, 34);
+
+        // PASS / FAIL stamp, tilted like an inked seal.
+        RectTransform stamp = NewRect("Stamp", p);
+        Fixed(stamp, new Vector2(1, 1), new Vector2(0.5f, 0.5f), new Vector2(-170, -108), new Vector2(250, 118));
+        stamp.localRotation = Quaternion.Euler(0f, 0f, 6f);
+        certStampFrame = stamp.gameObject.AddComponent<Image>();
+        certStampFrame.sprite = sprOutline; certStampFrame.type = Image.Type.Sliced;
+        certStampFrame.color = ColGreen; certStampFrame.raycastTarget = false;
+        Image stampInner = NewImg("Inner", stamp, new Color(1f, 1f, 1f, 0.22f));
+        stampInner.sprite = sprOutline; stampInner.type = Image.Type.Sliced;
+        Fill(stampInner.rectTransform, 8, 8, 8, 8);
+        certStampText = Txt(stamp, "", 60, ColGreen, TextAlignmentOptions.Center, FontStyles.Bold, true);
+        Fill(certStampText.rectTransform, 12, 6, 12, 6);
+
+        certStatus = Txt(p, "", 26, Color.white, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        Strip(certStatus.rectTransform, 40, 40, 184, 40);
+
+        Image statsBox = Pnl("StatsBox", p, new Color(1f, 1f, 1f, 0.035f));
+        Strip(statsBox.rectTransform, 36, 36, 234, 236);
+        certStats = Txt(statsBox.transform, "", 25, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true);
+        certStats.lineSpacing = 10f;
+        Fill(certStats.rectTransform, 22, 14, 18, 16);
+
+        TextMeshProUGUI lh = Txt(p, "COMPETENCY BREAKDOWN", 21, ColBlue, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false);
+        Strip(lh.rectTransform, 40, 40, 482, 32);
+        for (int i = 0; i < ledger.Length; i++)
+        {
+            Image row = Pnl("Row" + i, p, new Color(1f, 1f, 1f, 0.03f));
+            Strip(row.rectTransform, 36, 36, 520 + i * 66, 60);
+            certRowChip[i] = NewImg("Chip", row.transform, ColMuted);
+            certRowChip[i].sprite = sprRound; certRowChip[i].type = Image.Type.Sliced;
+            Fixed(certRowChip[i].rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(12, 0), new Vector2(8, 40));
+            TextMeshProUGUI code = Txt(row.transform, "B" + (i + 1), 20, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false);
+            Fixed(code.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(30, 0), new Vector2(54, 40));
+            TextMeshProUGUI label = Txt(row.transform, ledger[i].label, 23, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true);
+            label.rectTransform.anchorMin = new Vector2(0f, 0f);
+            label.rectTransform.anchorMax = new Vector2(1f, 1f);
+            label.rectTransform.offsetMin = new Vector2(88f, 4f);
+            label.rectTransform.offsetMax = new Vector2(-150f, -4f);
+            certRowBadge[i] = Txt(row.transform, "", 24, ColMuted, TextAlignmentOptions.MidlineRight, FontStyles.Bold, false);
+            Fixed(certRowBadge[i].rectTransform, new Vector2(1, 0.5f), new Vector2(1, 0.5f), new Vector2(-18, 0), new Vector2(130, 44));
+        }
+
+        // Offline / cloud sync status pill.
+        certSyncPill = Pnl("SyncPill", p, new Color(1f, 1f, 1f, 0.06f));
+        Strip(certSyncPill.rectTransform, 36, 36, 1056, 64);
+        certSyncLed = NewImg("SyncLed", certSyncPill.transform, ColYellow);
+        certSyncLed.sprite = sprRound; certSyncLed.type = Image.Type.Sliced;
+        Fixed(certSyncLed.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(18, 0), new Vector2(18, 18));
+        certSync = Txt(certSyncPill.transform, "", 20, ColYellow, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
+        Fill(certSync.rectTransform, 48, 4, 16, 4);
+
+        Button retry = Btn("Retry", p, "RETRY DRILL", ColCyanBtn, 28, () => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
+        RectTransform rr = (RectTransform)retry.transform;
+        rr.anchorMin = new Vector2(0f, 0f); rr.anchorMax = new Vector2(0.5f, 0f);
+        rr.offsetMin = new Vector2(36f, 36f); rr.offsetMax = new Vector2(-9f, 36f + TouchMin + 10f);
+        Button ret = Btn("Return", p, "RETURN TO DISPATCH", ColGreenBtn, 28, LoadMenu);
+        RectTransform rt = (RectTransform)ret.transform;
+        rt.anchorMin = new Vector2(0.5f, 0f); rt.anchorMax = new Vector2(1f, 0f);
+        rt.offsetMin = new Vector2(9f, 36f); rt.offsetMax = new Vector2(-36f, 36f + TouchMin + 10f);
         certRoot.SetActive(false);
+    }
+
+    IEnumerator PopPanel(RectTransform t)
+    {
+        for (float a = 0f; a < 1f; a += Time.unscaledDeltaTime / 0.22f)
+        {
+            float e = 1f - Mathf.Pow(1f - Mathf.Clamp01(a), 3f);
+            t.localScale = Vector3.one * Mathf.Lerp(0.92f, 1f, e);
+            yield return null;
+        }
+        t.localScale = Vector3.one;
+    }
+
+    // =================================================================
+    //  FEEDBACK HELPERS (visual pulse + press spring)
+    // =================================================================
+    void PulseFlash(Color c, float alpha, float seconds)
+    {
+        if (flash == null) return;
+        StopFlash();
+        flashCo = StartCoroutine(PulseFlashRoutine(c, alpha, seconds));
+    }
+
+    void StopFlash()
+    {
+        if (flashCo != null) { StopCoroutine(flashCo); flashCo = null; }
+        if (flash != null) flash.color = Color.clear;
+    }
+
+    IEnumerator PulseFlashRoutine(Color c, float alpha, float seconds)
+    {
+        for (float t = 0f; t < seconds; t += Time.unscaledDeltaTime)
+        {
+            float k = 1f - t / seconds;
+            flash.color = new Color(c.r, c.g, c.b, alpha * k * k);
+            yield return null;
+        }
+        flash.color = Color.clear;
+        flashCo = null;
+    }
+
+    void AttachPressFx(Selectable sel)
+    {
+        PressFx fx = new PressFx { rt = (RectTransform)sel.transform, sel = sel };
+        pressFx.Add(fx);
+        EventTrigger et = sel.gameObject.AddComponent<EventTrigger>();
+        AddTrigger(et, EventTriggerType.PointerDown, _ => { if (fx.sel != null && fx.sel.IsInteractable()) { fx.down = true; Buzz(Haptic.Tick); } });
+        AddTrigger(et, EventTriggerType.PointerUp, _ => fx.down = false);
+        AddTrigger(et, EventTriggerType.PointerExit, _ => fx.down = false);
+    }
+
+    static void AddTrigger(EventTrigger et, EventTriggerType type, UnityEngine.Events.UnityAction<BaseEventData> cb)
+    {
+        EventTrigger.Entry e = new EventTrigger.Entry { eventID = type };
+        e.callback.AddListener(cb);
+        et.triggers.Add(e);
+    }
+
+    void UpdatePressFx(float dt)
+    {
+        dt = Mathf.Min(dt, 0.05f);
+        for (int i = pressFx.Count - 1; i >= 0; i--)
+        {
+            PressFx fx = pressFx[i];
+            if (fx.rt == null) { pressFx.RemoveAt(i); continue; }
+            if (!fx.rt.gameObject.activeInHierarchy) { fx.down = false; fx.k = 1f; fx.v = 0f; fx.rt.localScale = Vector3.one; continue; }
+            float target = fx.down ? 0.96f : 1f;
+            fx.v += (target - fx.k) * 340f * dt;
+            fx.v *= Mathf.Exp(-20f * dt);
+            fx.k += fx.v * dt;
+            if (!fx.down && Mathf.Abs(fx.k - 1f) < 0.0005f && Mathf.Abs(fx.v) < 0.001f) { fx.k = 1f; fx.v = 0f; }
+            fx.rt.localScale = new Vector3(fx.k, fx.k, 1f);
+        }
+    }
+
+    // =================================================================
+    //  HAPTICS (Android VibrationEffect waveforms; Handheld.Vibrate fallback)
+    // =================================================================
+#if UNITY_ANDROID && !UNITY_EDITOR
+    static AndroidJavaObject androidVibrator;
+    static int androidApi = -1;
+    static bool androidHapticsDead;
+#endif
+
+    static void HapticPattern(Haptic kind, out long[] timings, out int[] amps)
+    {
+        switch (kind)
+        {
+            case Haptic.Tick:       timings = new long[] { 0, 16 };                          amps = new int[] { 0, 100 }; break;
+            case Haptic.Probe:      timings = new long[] { 0, 12, 40, 12, 40, 14 };          amps = new int[] { 0, 90, 0, 130, 0, 160 }; break;           // test-lead contact crackle
+            case Haptic.Clear:      timings = new long[] { 0, 30, 60, 60 };                  amps = new int[] { 0, 160, 0, 220 }; break;                  // sentry "all clear"
+            case Haptic.KeyTurn:    timings = new long[] { 0, 35, 30, 90 };                  amps = new int[] { 0, 255, 0, 170 }; break;                  // click + detent
+            case Haptic.Detonation: timings = new long[] { 0, 140, 30, 200, 40, 240, 50, 320 }; amps = new int[] { 0, 255, 0, 235, 0, 180, 0, 110 }; break; // heavy decaying rumble
+            case Haptic.Clamp:      timings = new long[] { 0, 22, 35, 26 };                  amps = new int[] { 0, 200, 0, 255 }; break;                  // crocodile clip bite
+            case Haptic.Invalid:    timings = new long[] { 0, 45, 60, 45, 60, 45 };          amps = new int[] { 0, 200, 0, 200, 0, 200 }; break;
+            case Haptic.Alarm:      timings = new long[] { 0, 80, 60, 80, 60, 80 };          amps = new int[] { 0, 255, 0, 255, 0, 255 }; break;
+            case Haptic.Success:    timings = new long[] { 0, 30, 45, 30, 45, 70 };          amps = new int[] { 0, 170, 0, 200, 0, 255 }; break;
+            default:                timings = new long[] { 0, 260 };                         amps = new int[] { 0, 255 }; break;                          // Failure
+        }
+    }
+
+    void Buzz(Haptic kind)
+    {
+        if (!enableHaptics) return;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (androidHapticsDead) { if (kind != Haptic.Tick) Handheld.Vibrate(); return; }
+        try
+        {
+            if (androidApi < 0)
+                using (AndroidJavaClass build = new AndroidJavaClass("android.os.Build$VERSION"))
+                    androidApi = build.GetStatic<int>("SDK_INT");
+            if (androidVibrator == null)
+                using (AndroidJavaClass player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                using (AndroidJavaObject activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+                    androidVibrator = activity.Call<AndroidJavaObject>("getSystemService", "vibrator");
+            if (androidVibrator == null) { androidHapticsDead = true; Handheld.Vibrate(); return; }
+
+            long[] timings;
+            int[] amps;
+            HapticPattern(kind, out timings, out amps);
+            if (androidApi >= 26)
+            {
+                using (AndroidJavaClass fx = new AndroidJavaClass("android.os.VibrationEffect"))
+                using (AndroidJavaObject effect = fx.CallStatic<AndroidJavaObject>("createWaveform", timings, amps, -1))
+                    androidVibrator.Call("vibrate", effect);
+            }
+            else androidVibrator.Call("vibrate", timings, -1);
+        }
+        catch (System.Exception e)
+        {
+            androidHapticsDead = true;
+            Debug.LogWarning("[BlastingSimulationManager] Haptics unavailable, falling back: " + e.Message);
+            Handheld.Vibrate();
+        }
+#elif UNITY_IOS && !UNITY_EDITOR
+        if (kind != Haptic.Tick) Handheld.Vibrate();
+#else
+        // Editor / desktop: keep the signature referenced so every build target compiles warning-free.
+        long[] timings;
+        int[] amps;
+        HapticPattern(kind, out timings, out amps);
+#endif
     }
 
     // =================================================================
@@ -1192,11 +1647,28 @@ public class BlastingSimulationManager : MonoBehaviour
         return i;
     }
 
+    // Graphite plate + machined bevel outline.
     Image Pnl(string n, Transform p, Color c)
     {
         Image i = NewImg(n, p, c);
         i.sprite = sprRound; i.type = Image.Type.Sliced;
+        Image edge = NewImg("Bevel", i.transform, ColEdge);
+        edge.sprite = sprOutline; edge.type = Image.Type.Sliced;
+        Fill(edge.rectTransform, 0, 0, 0, 0);
         return i;
+    }
+
+    void Rivets(RectTransform plate, float inset)
+    {
+        Vector2[] anchors = { new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f) };
+        for (int i = 0; i < anchors.Length; i++)
+        {
+            float sx = anchors[i].x < 0.5f ? inset : -inset;
+            float sy = anchors[i].y < 0.5f ? inset : -inset;
+            Image r = NewImg("Rivet", plate, new Color(1f, 1f, 1f, 0.16f));
+            r.sprite = sprRound; r.type = Image.Type.Simple;
+            Fixed(r.rectTransform, anchors[i], new Vector2(0.5f, 0.5f), new Vector2(sx, sy), new Vector2(7f, 7f));
+        }
     }
 
     RawImage Stripe(Transform p, float h)
@@ -1213,7 +1685,7 @@ public class BlastingSimulationManager : MonoBehaviour
         t.text = s; t.fontSize = size; t.color = c; t.alignment = a; t.fontStyle = st;
         t.raycastTarget = false; t.richText = true;
         t.overflowMode = TextOverflowModes.Ellipsis;
-        if (fit) { t.enableAutoSizing = true; t.fontSizeMax = size; t.fontSizeMin = size * 0.5f; }
+        if (fit) { t.enableAutoSizing = true; t.fontSizeMax = size; t.fontSizeMin = Mathf.Max(16f, size * 0.6f); }
         return t;
     }
 
@@ -1225,12 +1697,17 @@ public class BlastingSimulationManager : MonoBehaviour
         b.targetGraphic = img;
         ColorBlock cb = b.colors;
         cb.normalColor = Color.white; cb.highlightedColor = Color.white; cb.selectedColor = Color.white;
-        cb.pressedColor = new Color(0.72f, 0.72f, 0.72f, 1f);
+        cb.pressedColor = new Color(0.74f, 0.74f, 0.74f, 1f);
+        cb.disabledColor = new Color(0.45f, 0.45f, 0.45f, 0.7f);
         cb.fadeDuration = 0.08f;
         b.colors = cb;
+        Navigation nav = b.navigation;
+        nav.mode = Navigation.Mode.None;
+        b.navigation = nav;
         b.onClick.AddListener(onClick);
         TextMeshProUGUI t = Txt(img.transform, label, fs, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true);
         Fill(t.rectTransform, 12, 4, 12, 4);
+        AttachPressFx(b);
         return b;
     }
 
@@ -1253,9 +1730,11 @@ public class BlastingSimulationManager : MonoBehaviour
     IEnumerator ToastRoutine(string msg, Color c, float secs)
     {
         toastT.text = msg; toastT.color = c;
+        if (toastEdge != null) toastEdge.color = c;
         yield return Fade(toastGroup, toastGroup.alpha, 1f, 0.15f);
         yield return new WaitForSeconds(secs);
         yield return Fade(toastGroup, 1f, 0f, 0.3f);
+        toastCo = null;
     }
 
     IEnumerator Fade(CanvasGroup g, float from, float to, float dur)
@@ -1272,11 +1751,11 @@ public class BlastingSimulationManager : MonoBehaviour
     }
 
     // =================================================================
-    //  PROCEDURAL TEXTURES / SPRITES
+    //  PROCEDURAL TEXTURES / SPRITES (callers register them with Track)
     // =================================================================
     static Texture2D NoiseTex(int n, float lo, float hi, int seed)
     {
-        Texture2D t = new Texture2D(n, n, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat };
+        Texture2D t = new Texture2D(n, n, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, name = "BlastCoal (runtime)" };
         Color32[] px = new Color32[n * n];
         System.Random rng = new System.Random(seed);
         for (int y = 0; y < n; y++)
@@ -1294,7 +1773,7 @@ public class BlastingSimulationManager : MonoBehaviour
 
     static Texture2D SoftTex()
     {
-        Texture2D t = new Texture2D(64, 64, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+        Texture2D t = new Texture2D(64, 64, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "BlastSoft (runtime)" };
         Color32[] px = new Color32[64 * 64];
         for (int y = 0; y < 64; y++)
             for (int x = 0; x < 64; x++)
@@ -1310,8 +1789,8 @@ public class BlastingSimulationManager : MonoBehaviour
 
     static Texture2D StripeTex()
     {
-        Texture2D t = new Texture2D(32, 32, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat };
-        Color32 y = new Color32(252, 199, 33, 255), d = new Color32(22, 26, 32, 255);
+        Texture2D t = new Texture2D(32, 32, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, name = "BlastStripes (runtime)" };
+        Color32 y = new Color32(252, 199, 33, 255), d = new Color32(13, 15, 18, 255);
         Color32[] px = new Color32[32 * 32];
         for (int j = 0; j < 32; j++)
             for (int i = 0; i < 32; i++) px[j * 32 + i] = (((i + j) / 8) % 2 == 0) ? y : d;
@@ -1320,18 +1799,21 @@ public class BlastingSimulationManager : MonoBehaviour
         return t;
     }
 
-    static Sprite RoundSprite(int size, int radius, int border)
+    // Rounded rectangle; outline > 0 draws only a ring of that thickness (machined bevel / stamp frame).
+    static Sprite RoundSprite(int size, int radius, int border, float outline)
     {
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "BlastRound (runtime)" };
         Color32[] px = new Color32[size * size];
         float half = size * 0.5f;
         for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
             {
-                float dx = Mathf.Max(Mathf.Abs(x + 0.5f - half) - (half - radius), 0f);
-                float dy = Mathf.Max(Mathf.Abs(y + 0.5f - half) - (half - radius), 0f);
-                float d = Mathf.Sqrt(dx * dx + dy * dy) - radius;
-                px[y * size + x] = new Color32(255, 255, 255, (byte)(Mathf.Clamp01(0.5f - d) * 255f));
+                float qx = Mathf.Abs(x + 0.5f - half) - (half - radius);
+                float qy = Mathf.Abs(y + 0.5f - half) - (half - radius);
+                float d = new Vector2(Mathf.Max(qx, 0f), Mathf.Max(qy, 0f)).magnitude + Mathf.Min(Mathf.Max(qx, qy), 0f) - radius;
+                float a = Mathf.Clamp01(0.5f - d);
+                if (outline > 0f) a = Mathf.Clamp01(Mathf.Min(0.5f - d, d + outline + 0.5f));
+                px[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255f));
             }
         tex.SetPixels32(px);
         tex.Apply(false, false);
@@ -1339,7 +1821,7 @@ public class BlastingSimulationManager : MonoBehaviour
     }
 
     // =================================================================
-    //  PROCEDURAL AUDIO
+    //  PROCEDURAL AUDIO (clips registered with Track)
     // =================================================================
     const int SR = 22050;
 
@@ -1349,7 +1831,7 @@ public class BlastingSimulationManager : MonoBehaviour
         for (int i = 0; i < d.Length; i++) d[i] = Mathf.Clamp(f(i / (float)SR), -1f, 1f);
         AudioClip c = AudioClip.Create(n, d.Length, 1, SR, false);
         c.SetData(d, 0);
-        return c;
+        return Track(c);
     }
 
     void BuildAudio()
