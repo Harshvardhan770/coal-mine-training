@@ -1,5 +1,5 @@
 // =====================================================================
-//  BlastingSimulationManager.cs - Scenario 2: Controlled Blasting & Misfire Protocol (v2)
+//  BlastingSimulationManager.cs - Scenario 2: Controlled Blasting & Misfire Protocol (v6)
 //
 //  Drop-in replacement. Put it on an empty GameObject in the BlastingMode scene
 //  (Main Camera optional). Everything is built at runtime: no assets needed.
@@ -12,6 +12,32 @@
 //   4. Misfire protocol    - short-circuit the lead-in wires, wait out the
 //                            cooling period, inspect the face, answer
 //   5. Debrief certificate - DGMS competency certificate, PASS/FAIL, sync, return
+//
+//  v6 CHANGES (hyper-real gallery + obsidian-glass pass)
+//   - The box gallery is replaced by a continuous vertex-displaced coal/rock cave shell
+//     (CmvrCaveKit, defined at the end of MineSimulationManager.cs): strata ledges, rubble
+//     corners, drainage channel with wet patches, fractured roof and a blasting face that
+//     stays flat round the shot holes. Vertex-colour AO, procedural normal and
+//     metallic/smoothness maps on every material.
+//   - Dressing: rough-hewn timber sets with crown wedges, weld-mesh lagging, rock bolts,
+//     track on ballast, flanged air main with gauge and valve, vent duct, armoured cable on
+//     porcelain insulators, 2700 K bulkhead lamps with additive cones and halos (they follow
+//     the post-blast flicker), floating coal-dust motes that thicken after the shot.
+//   - Glowing detonator lead tails at every charged hole; a detailed exploder with rubber
+//     bumpers, carry handle, brass line terminals, brass key cylinder, READY lamp
+//     (green SAFE / amber ARMED / dark FIRED) and a T-handle firing plunger.
+//   - Gyroscope look (useGyro, gyroSensitivity): the Input System gyroscope is enabled in
+//     Start and disabled in OnDestroy, remapped for portrait / landscape, and added on top of
+//     drag-to-look. Paused while a decision card or the certificate is open.
+//   - 5500 K helmet cap lamp that lags and sways, tri-light ambient, warm reflection cubemap.
+//   - Haptics: new Confirm (correct answer), Warning (wrong answer) and Impact (second
+//     pressure wave after the detonation rumble) VibrationEffect waveforms.
+//   - HUD and certificate restyled to Obsidian Glass: frosted #0E1520 plates, 1.5 px glass
+//     rim, top specular, amber hairline accents, emerald / crimson / cyan telemetry colours.
+//     No rivets, no hazard stripes. Trainee ID still comes from PlayerPrefs "CMVR_TraineeId".
+//   - All questions, scoring, timers, phases and BackendSync behaviour are unchanged.
+//   - BUILD NOTE: also include "Universal Render Pipeline/Particles/Lit" and
+//     ".../Particles/Unlit" in Always Included Shaders for AO and additive glow.
 //
 //  v2 CHANGES
 //   - No personal names: traineeName defaults to "OPERATOR" and the active Trainee ID
@@ -68,6 +94,9 @@ public class BlastingSimulationManager : MonoBehaviour
 
     [Header("Controls")]
     [SerializeField] private float lookSensitivity = 0.12f;
+    [Tooltip("Physically look around the gallery by turning the phone (added on top of drag-to-look).")]
+    [SerializeField] private bool useGyro = true;
+    [SerializeField] private float gyroSensitivity = 1.0f;
     [SerializeField] private bool forcePortrait = true;
     [SerializeField] private bool enableHaptics = true;
 
@@ -77,7 +106,7 @@ public class BlastingSimulationManager : MonoBehaviour
     class Entry { public string label; public int pts; public bool tried; }
     class Quiz { public string tag, text, why; public string[] opts; public int ok; }
     class PressFx { public RectTransform rt; public Selectable sel; public bool down; public float k = 1f, v; }
-    enum Haptic { Tick, Probe, Clear, KeyTurn, Detonation, Clamp, Invalid, Alarm, Success, Failure }
+    enum Haptic { Tick, Confirm, Warning, Impact, Probe, Clear, KeyTurn, Detonation, Clamp, Invalid, Alarm, Success, Failure }
 
     const int L_CIRCUIT = 0, L_FAULT = 1, L_CLEAR = 2, L_RADIUS = 3, L_PREFIRE = 4, L_SHORT = 5, L_MISFIRE = 6, L_DISC = 7;
     const float TouchMin = 110f;   // 48 dp on the 1080-wide reference canvas
@@ -88,18 +117,19 @@ public class BlastingSimulationManager : MonoBehaviour
     const string DefaultTraineeId = "EMP-1042";
 
     // ---------------- unified palette ----------------
-    static readonly Color ColPanel = new Color(0.051f, 0.059f, 0.071f, 0.94f);   // #0D0F12 graphite
-    static readonly Color ColPanel2 = new Color(0.098f, 0.114f, 0.137f, 1f);
-    static readonly Color ColEdge = new Color(0.165f, 0.192f, 0.239f, 1f);       // #2A313D bevel
-    static readonly Color ColYellow = new Color(0.988f, 0.780f, 0.129f, 1f);     // #FCC721 amber
+    // "Obsidian Glass & Precision Telemetry" palette (shared with the v6 Dispatch home screen).
+    static readonly Color ColPanel = new Color(0.055f, 0.082f, 0.125f, 0.84f);   // #0E1520 frosted glass
+    static readonly Color ColPanel2 = new Color(0.086f, 0.118f, 0.165f, 0.96f);
+    static readonly Color ColEdge = new Color(1f, 1f, 1f, 0.14f);                // 1.5 px glass rim
+    static readonly Color ColYellow = new Color(0.984f, 0.749f, 0.141f, 1f);     // #FBBF24 solar amber
     static readonly Color ColBlue = new Color(0.220f, 0.741f, 0.973f, 1f);       // #38BDF8 telemetry cyan
-    static readonly Color ColGreen = new Color(0.180f, 0.835f, 0.451f, 1f);      // #2ED573 verified
-    static readonly Color ColRed = new Color(0.922f, 0.302f, 0.294f, 1f);        // #EB4D4B hazard
+    static readonly Color ColGreen = new Color(0.063f, 0.725f, 0.506f, 1f);      // #10B981 emerald
+    static readonly Color ColRed = new Color(0.937f, 0.267f, 0.267f, 1f);        // #EF4444 hazard
     static readonly Color ColText = new Color(0.90f, 0.93f, 0.96f, 1f);
     static readonly Color ColMuted = new Color(0.62f, 0.69f, 0.77f, 1f);
-    static readonly Color ColGreenBtn = new Color(0.10f, 0.48f, 0.27f, 1f);
-    static readonly Color ColCyanBtn = new Color(0.075f, 0.36f, 0.52f, 1f);
-    static readonly Color ColRedBtn = new Color(0.42f, 0.13f, 0.13f, 0.97f);
+    static readonly Color ColGreenBtn = new Color(0.035f, 0.44f, 0.31f, 1f);
+    static readonly Color ColCyanBtn = new Color(0.031f, 0.42f, 0.62f, 1f);
+    static readonly Color ColRedBtn = new Color(0.5f, 0.12f, 0.12f, 0.95f);
 
     // ---------------- state ----------------
     Phase phase = Phase.CircuitCheck;
@@ -137,7 +167,20 @@ public class BlastingSimulationManager : MonoBehaviour
     readonly Material[] postMats = new Material[3];
     Transform needle, keyObj, handleObj, wiresObj;
     GameObject misfireFx;
-    Material mCoal, mFloor, mTimber, mSteel, mDark, mYellow, mLamp;
+    Material mTimber, mSteel, mDark, mYellow, mLamp, exploderLedMat;
+
+    // v6 realism layer (CmvrCaveKit, defined in MineSimulationManager.cs)
+    CmvrCaveKit.Library lib;
+    CmvrCaveKit.Dresser dresser;
+    CmvrCaveKit.Tunnel gallery;
+    readonly CmvrCaveKit.GlowSet glows = new CmvrCaveKit.GlowSet();
+    ParticleSystem dustMotes;
+    Light capLamp;
+    Quaternion capLampRot = Quaternion.identity;
+    float capLampSway;
+    UnityEngine.InputSystem.Gyroscope gyro;
+    static readonly Color TungstenWarm = CmvrCaveKit.Kelvin(2700f);
+    static readonly Color CapLampLed = CmvrCaveKit.Kelvin(5500f);
     Mesh cubeMesh, cylMesh, sphMesh;   // Unity built-in primitive meshes: shared, never destroyed
     ParticleSystem dust;
     Texture2D softTex;
@@ -187,11 +230,13 @@ public class BlastingSimulationManager : MonoBehaviour
 
         SetupCamera();
         EnsureEventSystem();
+        gyro = UnityEngine.InputSystem.Gyroscope.current;
+        if (useGyro && gyro != null && !gyro.enabled) InputSystem.EnableDevice(gyro);
         cubeMesh = Prim(PrimitiveType.Cube);
         cylMesh = Prim(PrimitiveType.Cylinder);
         sphMesh = Prim(PrimitiveType.Sphere);
         sprRound = TrackSprite(RoundSprite(64, 22, 22, 0f));
-        sprOutline = TrackSprite(RoundSprite(64, 22, 22, 3f));
+        sprOutline = TrackSprite(RoundSprite(64, 22, 22, 1.5f));
         stripeTex = Track(StripeTex());
         softTex = Track(SoftTex());
         BuildAudio();
@@ -229,11 +274,21 @@ public class BlastingSimulationManager : MonoBehaviour
         float n = Time.time * 30f;
         Vector3 sh = new Vector3(Mathf.PerlinNoise(n, 0f) - 0.5f, Mathf.PerlinNoise(0f, n) - 0.5f, 0f) * shake * 2f;
         t.rotation = Quaternion.Euler(lookPitch + sh.y * 6f, baseYaw + lookYaw + sh.x * 6f, 0f);
+
+        // Helmet-mounted cap lamp: lags the head slightly and sways, instead of being screen-locked.
+        if (capLamp != null)
+        {
+            capLampRot = Quaternion.Slerp(capLampRot, t.rotation, 1f - Mathf.Exp(-10f * dt));
+            capLampSway += dt * 1.4f;
+            capLamp.transform.rotation = capLampRot * Quaternion.Euler(Mathf.Sin(capLampSway) * 0.3f, Mathf.Sin(capLampSway * 0.5f) * 0.45f, 0f);
+        }
+        glows.Update(cam, 1f);
     }
 
     void OnDestroy()
     {
         StopAllCoroutines();
+        if (gyro != null && gyro.added && gyro.enabled) InputSystem.DisableDevice(gyro);
         if (sfx != null) sfx.Stop();
         if (loopSrc != null) loopSrc.Stop();
         for (int i = 0; i < runtimeAssets.Count; i++)
@@ -276,12 +331,29 @@ public class BlastingSimulationManager : MonoBehaviour
             foreach (Light l in go.GetComponentsInChildren<Light>(true))
                 if (l.type == LightType.Directional) l.enabled = false;
 
-        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-        RenderSettings.ambientLight = new Color(0.13f, 0.12f, 0.11f);
+        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.135f, 0.122f, 0.105f);
+        RenderSettings.ambientEquatorColor = new Color(0.11f, 0.1f, 0.088f);
+        RenderSettings.ambientGroundColor = new Color(0.06f, 0.055f, 0.05f);
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.ExponentialSquared;
-        RenderSettings.fogColor = new Color(0.04f, 0.035f, 0.03f);
-        RenderSettings.fogDensity = 0.028f;
+        RenderSettings.fogColor = new Color(0.035f, 0.03f, 0.025f);
+        RenderSettings.fogDensity = 0.03f;
+        CmvrCaveKit.ApplyUndergroundReflections(runtimeAssets, new Color(0.32f, 0.22f, 0.12f), new Color(0.02f, 0.018f, 0.016f), 0.55f);
+
+        // Helmet cap lamp: 5500 K cool-white LED against the 2700 K tungsten bulkheads.
+        GameObject lampObj = new GameObject("CapLamp");
+        lampObj.transform.SetParent(cam.transform, false);
+        lampObj.transform.localPosition = new Vector3(0f, 0.12f, 0.05f);
+        capLamp = lampObj.AddComponent<Light>();
+        capLamp.type = LightType.Spot;
+        capLamp.range = 9f;
+        capLamp.spotAngle = 50f;
+        capLamp.innerSpotAngle = 20f;
+        capLamp.intensity = 1.1f;
+        capLamp.color = CapLampLed;
+        capLamp.shadows = LightShadows.None;
+        capLampRot = cam.transform.rotation;
     }
 
     void EnsureEventSystem()
@@ -366,67 +438,111 @@ public class BlastingSimulationManager : MonoBehaviour
         return h;
     }
 
+    // v6: the blasting gallery is a continuous vertex-displaced coal/rock shell (CmvrCaveKit) with
+    // PBR materials, rough-hewn timber sets with crown wedges, weld-mesh lagging, rock bolts,
+    // track on ballast, a flanged air main with gauge and valve, a forcing vent duct, armoured
+    // cable on porcelain insulators, 2700 K bulkhead lamps with light cones and halos, and
+    // floating coal-dust motes. Interactive props keep their original positions and colliders.
     void BuildWorld()
     {
         worldRoot = new GameObject("BlastingWorld").transform;
         Transform r = worldRoot;
-        Texture2D coal = Track(NoiseTex(128, 0.04f, 0.2f, 7));
-        mCoal = Mat(Color.white, coal, 0.2f);
-        mFloor = Mat(new Color(0.6f, 0.6f, 0.62f), coal, 0.45f);
-        mTimber = Mat(new Color(0.36f, 0.22f, 0.1f), null, 0.1f);
-        mSteel = Mat(new Color(0.5f, 0.52f, 0.55f), null, 0.55f, 0.8f);
+        Transform statics = new GameObject("StaticGeometry").transform;
+        statics.SetParent(r, false);
+
+        lib = CmvrCaveKit.BuildLibrary(runtimeAssets);
+        dresser = new CmvrCaveKit.Dresser(runtimeAssets, lib, statics);
+        mTimber = lib.timberM;
+        mSteel = lib.darkM;
         mDark = Mat(new Color(0.05f, 0.05f, 0.06f), null, 0.3f);
         mYellow = Mat(new Color(0.9f, 0.68f, 0.05f), null, 0.3f);
         mLamp = Mat(new Color(1f, 0.85f, 0.55f), null, 0.2f, 0f, 2.2f);
 
-        // tunnel shell, z from -14 to 16
-        Box("Floor", r, new Vector3(0f, -0.25f, 1f), new Vector3(5.6f, 0.5f, 34f), mFloor).AddComponent<BoxCollider>();
-        Box("WallL", r, new Vector3(-2.8f, 1.8f, 1f), new Vector3(1.2f, 3.6f, 34f), mCoal);
-        Box("WallR", r, new Vector3(2.8f, 1.8f, 1f), new Vector3(1.2f, 3.6f, 34f), mCoal);
-        Box("Roof", r, new Vector3(0f, 3.4f, 1f), new Vector3(6.4f, 0.8f, 34f), mCoal);
-        Box("BackWall", r, new Vector3(0f, 1.8f, -14.4f), new Vector3(6.4f, 3.6f, 1f), mCoal);
-        Box("Face", r, new Vector3(0f, 1.6f, 15.9f), new Vector3(4.6f, 3.2f, 1f), mCoal);
+        // Collision-only floor (tap rays and the hint ray stop here); the displaced shell is what you see.
+        GameObject floorCol = new GameObject("FloorCollider");
+        floorCol.transform.SetParent(r, false);
+        floorCol.transform.localPosition = new Vector3(0f, -0.25f, 1f);
+        floorCol.AddComponent<BoxCollider>().size = new Vector3(5.6f, 0.5f, 34f);
 
-        // irregular rock lumps on the ribs
-        Random.InitState(42);
-        for (int i = 0; i < 34; i++)
+        // Gallery shell, z = -14.1 (back wall) .. 15.45 (blasting face, flat round the shot holes).
+        gallery = new CmvrCaveKit.Tunnel
         {
-            float side = i % 2 == 0 ? -1f : 1f;
-            float s = Random.Range(0.45f, 1f);
-            Obj("Lump", r, sphMesh, new Vector3(side * Random.Range(2.0f, 2.2f), Random.Range(0.3f, 3f), Random.Range(-13f, 15f)),
-                new Vector3(Random.Range(0f, 90f), Random.Range(0f, 90f), 0f), new Vector3(s, s * Random.Range(0.6f, 1.2f), s), mCoal);
+            origin = new Vector3(0f, 0f, -14.1f),
+            axis = Vector3.forward,
+            length = 29.55f,
+            halfWidth = 2.25f,
+            shoulderY = 3.0f,
+            crownY = 3.45f,
+            seed = 707,
+            capStart = true,
+            capEnd = true,
+            capRelief = 0.3f,
+            capFlatRadius = 1.7f,
+            drainOffset = -1.85f,
+            puddles = 0.32f
+        };
+        CmvrCaveKit.Spawn("GalleryShell", statics, gallery.Build(runtimeAssets, "BlastingGalleryShell"), lib.Shell(), Vector3.zero, Quaternion.identity, Vector3.one);
+
+        // Rough-hewn timber sets with weld-mesh lagging over the caps, rock bolts in each bay.
+        Mesh lagging = CmvrCaveKit.MeshLagging(runtimeAssets, 2.2f, 2.94f, 0.22f, 0f, 1.9f, 4f);
+        int setIdx = 0;
+        for (float z = -12f; z <= 12f; z += 4f, setIdx++)
+        {
+            dresser.TimberSet(new Vector3(0f, 0f, z), Vector3.forward, 1.95f, 2.72f, 2.2f, setIdx);
+            if (z + 4f <= 12f) CmvrCaveKit.Spawn("WeldMeshLagging", statics, lagging, lib.galvMesh, new Vector3(0f, 0f, z), Quaternion.identity);
+            float a = z + 2f - gallery.origin.z;
+            if (z + 2f < 14f)
+            {
+                dresser.RockBolt(gallery.RibPoint(a, 1, 1.85f) + Vector3.left * 0.02f, Vector3.left);
+                dresser.RockBolt(gallery.RibPoint(a, -1, 1.85f) + Vector3.right * 0.02f, Vector3.right);
+            }
         }
 
-        Random.InitState(System.Environment.TickCount);
+        // Track on crushed-stone ballast.
+        dresser.Railway(new Vector3(0f, 0f, -13.6f), Vector3.forward, 28.6f, 1.1f, 88);
 
-        // timber sets, rails, ties, lamps
-        for (float z = -12f; z <= 12f; z += 4f)
+        // Left rib: compressed-air main with flanges, a pressure gauge and an isolation valve.
+        dresser.PipeRun("AirMain", new Vector3(-2.12f, 0.5f, -13.6f), new Vector3(-2.12f, 0.5f, 14.6f), 0.05f, lib.airPipeM, 4f, Vector3.left);
+        dresser.Gauge(new Vector3(-2.12f, 0.55f, 6.2f), Vector3.right, 30f);
+        dresser.Valve(new Vector3(-2.12f, 0.5f, -5.4f), Vector3.forward, 0.05f);
+
+        // Forcing vent duct ending 3.4 m short of the face, strapped to the timber caps.
+        List<float> straps = new List<float>();
+        for (float z = -12f; z <= 12f; z += 4f) straps.Add(z + 13.5f);
+        dresser.Duct(new Vector3(-1.65f, 2.47f, -13.5f), new Vector3(-1.65f, 2.47f, 12f), 0.18f, 4f, straps, 2.7f);
+
+        // Right rib: armoured cable on porcelain insulators.
+        List<Vector3> hangers = new List<Vector3>(), anchors = new List<Vector3>();
+        for (float z = -13f; z <= 14f; z += 2.25f)
         {
-            Box("Leg", r, new Vector3(-1.95f, 1.4f, z), new Vector3(0.25f, 2.8f, 0.25f), mTimber);
-            Box("Leg", r, new Vector3(1.95f, 1.4f, z), new Vector3(0.25f, 2.8f, 0.25f), mTimber);
-            Box("Cap", r, new Vector3(0f, 2.85f, z), new Vector3(4.4f, 0.25f, 0.3f), mTimber);
+            hangers.Add(new Vector3(2.12f, 2.55f, z));
+            anchors.Add(gallery.RibPoint(z - gallery.origin.z, 1, 2.55f) + Vector3.left * 0.01f);
         }
-        Box("RailL", r, new Vector3(-0.55f, 0.05f, 1f), new Vector3(0.08f, 0.1f, 30f), mSteel);
-        Box("RailR", r, new Vector3(0.55f, 0.05f, 1f), new Vector3(0.08f, 0.1f, 30f), mSteel);
-        for (float z = -13f; z <= 15f; z += 1f) Box("Tie", r, new Vector3(0f, 0.03f, z), new Vector3(1.5f, 0.06f, 0.18f), mTimber);
+        dresser.Cable(hangers, anchors, 0.06f);
 
+        // 2700 K tungsten bulkhead lamps (Flicker() drives intensity; cones/halos follow it).
         float[] lz = { -10f, -2f, 6f, 13f };
         for (int i = 0; i < lz.Length; i++)
         {
             float x = i % 2 == 0 ? -1.2f : 1.2f;
-            Box("Lamp", r, new Vector3(x, 2.6f, lz[i]), new Vector3(0.5f, 0.1f, 0.2f), mLamp);
             GameObject lg = new GameObject("LampLight");
             lg.transform.SetParent(r, false);
             lg.transform.localPosition = new Vector3(x, 2.35f, lz[i]);
             Light l = lg.AddComponent<Light>();
-            l.type = LightType.Point; l.range = 12f; l.intensity = 3f; l.color = new Color(1f, 0.82f, 0.55f); l.shadows = LightShadows.None;
+            l.type = LightType.Point; l.range = 12f; l.intensity = 3f; l.color = TungstenWarm; l.shadows = LightShadows.None;
             lamps.Add(l);
+            dresser.Lamp(r, new Vector3(x, 2.6f, lz[i]), 2.98f, mLamp, l, TungstenWarm, glows, 0.07f, 0.45f);
         }
 
         BuildFace(r);
         BuildGalvanometer(r);
         BuildPostsAndSiren(r);
         BuildShelter(r);
+
+        // Static batching for the dressing (interactive props stay separate under worldRoot).
+        List<GameObject> batch = new List<GameObject>();
+        foreach (MeshRenderer mr in statics.GetComponentsInChildren<MeshRenderer>()) batch.Add(mr.gameObject);
+        StaticBatchingUtility.Combine(batch.ToArray(), statics.gameObject);
 
         // dust for the blast
         GameObject dg = new GameObject("BlastDust");
@@ -449,20 +565,28 @@ public class BlastingSimulationManager : MonoBehaviour
         Material pm = Track(new Material(Shader.Find("Sprites/Default")));
         pm.mainTexture = softTex;
         pr.sharedMaterial = pm;
+
+        // Floating coal-dust motes in the cap-lamp beam.
+        dustMotes = CmvrCaveKit.DustMotes(cam.transform, CmvrCaveKit.Additive(runtimeAssets, "CoalDustMote", lib.soft, new Color(1f, 0.9f, 0.74f, 0.5f)), 120);
     }
 
     void BuildFace(Transform r)
     {
         Material cable = Mat(new Color(0.9f, 0.45f, 0.05f), null, 0.3f);
-        Vector3 trunk = new Vector3(0f, 0.07f, 14.6f);
+        Material leadGlow = Mat(new Color(1f, 0.55f, 0.1f), null, 0.4f, 0f, 1.6f);
+        // The lead-in trunk runs along the right of the track ballast (clear of the sleepers).
+        Vector3 trunk = new Vector3(1.35f, 0.06f, 14.6f);
         for (int ix = 0; ix < 3; ix++)
             for (int iy = 0; iy < 3; iy++)
             {
-                Vector3 p = new Vector3((ix - 1) * 1.2f, 0.8f + iy * 0.8f, 15.38f);
+                Vector3 p = new Vector3((ix - 1) * 1.2f, 0.8f + iy * 0.8f, 15.42f);
                 Cyl("Hole", r, p, new Vector3(90f, 0f, 0f), 0.08f, 0.1f, mDark);
+                // Detonator lead tails glowing faintly at each charged hole collar.
+                Obj("DetonatorTail", r, sphMesh, p + new Vector3(0.05f, -0.05f, -0.07f), Vector3.zero, Vector3.one * 0.035f, leadGlow);
                 Rod("Leg", r, p + new Vector3(0f, 0f, -0.04f), Vector3.Lerp(p, trunk, 0.55f) + new Vector3(0f, 0f, -0.3f), 0.015f, cable);
             }
-        Rod("Trunk", r, trunk, new Vector3(0f, 0.07f, -10.8f), 0.05f, cable);
+        Rod("Trunk", r, trunk, new Vector3(1.35f, 0.06f, -10.4f), 0.05f, cable);
+        Rod("TrunkToShelter", r, new Vector3(1.35f, 0.06f, -10.4f), new Vector3(0f, 0.07f, -10.8f), 0.05f, cable);
 
         // misfire marker on hole #3 (right, middle row) - hidden until the blast
         Vector3 hp = new Vector3(1.2f, 1.6f, 15.3f);
@@ -541,6 +665,24 @@ public class BlastingSimulationManager : MonoBehaviour
         Box("Bench", r, new Vector3(0f, 0.4f, -11.4f), new Vector3(1.4f, 0.8f, 0.7f), mTimber);
         Material exp = Mat(new Color(0.18f, 0.2f, 0.22f), null, 0.4f, 0.5f);
         Box("Exploder", r, new Vector3(0f, 0.97f, -11.4f), new Vector3(0.75f, 0.34f, 0.46f), exp);
+        // Exploder detail: rubber corner bumpers, recessed control panel, carry handle,
+        // brass line terminals, brass key cylinder ring and a READY lamp.
+        Material rubber = Mat(new Color(0.04f, 0.04f, 0.045f), null, 0.35f);
+        foreach (float bx in new[] { -0.37f, 0.37f })
+            foreach (float bz in new[] { -11.62f, -11.18f })
+                Box("Bumper", r, new Vector3(bx, 0.97f, bz), new Vector3(0.05f, 0.36f, 0.05f), rubber);
+        Box("ControlPanel", r, new Vector3(0f, 1.0f, -11.165f), new Vector3(0.64f, 0.24f, 0.012f), Mat(new Color(0.09f, 0.1f, 0.11f), null, 0.6f, 0.3f));
+        Rod("CarryHandleL", r, new Vector3(-0.22f, 1.14f, -11.4f), new Vector3(-0.22f, 1.24f, -11.4f), 0.022f, lib.darkM);
+        Rod("CarryHandleR", r, new Vector3(0.22f, 1.14f, -11.4f), new Vector3(0.22f, 1.24f, -11.4f), 0.022f, lib.darkM);
+        Rod("CarryHandleBar", r, new Vector3(-0.23f, 1.24f, -11.4f), new Vector3(0.23f, 1.24f, -11.4f), 0.026f, rubber);
+        foreach (float tx in new[] { -0.09f, 0.09f })
+        {
+            Cyl("BrassTerminal", r, new Vector3(tx, 1.06f, -11.15f), new Vector3(90f, 0f, 0f), 0.022f, 0.05f, lib.brassM);
+            Cyl("TerminalNut", r, new Vector3(tx, 1.06f, -11.12f), new Vector3(90f, 0f, 0f), 0.03f, 0.012f, lib.brassM);
+        }
+        Cyl("KeyCylinderRing", r, new Vector3(-0.27f, 1.17f, -11.16f), new Vector3(90f, 0f, 0f), 0.065f, 0.02f, lib.brassM);
+        exploderLedMat = Mat(new Color(0.25f, 0.05f, 0.04f), null, 0.6f, 0f, 1.2f);
+        Obj("ReadyLamp", r, sphMesh, new Vector3(0f, 1.1f, -11.16f), Vector3.zero, Vector3.one * 0.03f, exploderLedMat);
         Box("ShelterSign", r, new Vector3(0f, 2.0f, -9.75f), new Vector3(1.3f, 0.35f, 0.04f), Mat(ColGreen, null, 0.3f, 0f, 0.5f));
 
         Material keyM = Mat(new Color(0.95f, 0.75f, 0.1f), null, 0.5f, 0.6f);
@@ -554,6 +696,7 @@ public class BlastingSimulationManager : MonoBehaviour
         hp.transform.localPosition = new Vector3(0.27f, 1.16f, -11.15f);
         handleObj = hp.transform;
         GameObject lev = Cyl("Handle", hp.transform, new Vector3(0f, 0f, 0.18f), new Vector3(90f, 0f, 0f), 0.035f, 0.36f, hm);
+        Cyl("TGrip", hp.transform, new Vector3(0f, 0f, 0.36f), new Vector3(0f, 0f, 90f), 0.03f, 0.22f, hm);
         hHandle = AddHot(lev, "TAP: OPERATE THE FIRING HANDLE", OnHandleTapped, hm, 0.28f);
 
         Material wm = Mat(new Color(0.9f, 0.45f, 0.05f), null, 0.3f, 0f, 0f);
@@ -847,10 +990,18 @@ public class BlastingSimulationManager : MonoBehaviour
         StopFlash();
         Sfx(cBoom, 1f);
         Buzz(Haptic.Detonation);
+        StartCoroutine(AfterShock());
         shake = 0.5f;
         flash.color = new Color(1f, 0.95f, 0.8f, 0.9f);
         dust.Play();
         dust.Emit(160);
+        if (dustMotes != null)
+        {
+            // The pressure wave stirs up the settled coal dust: the floating motes thicken for good.
+            ParticleSystem.EmissionModule me = dustMotes.emission;
+            me.rateOverTimeMultiplier *= 2.5f;
+            dustMotes.Emit(60);
+        }
         StartCoroutine(Flicker());
         RenderSettings.fogDensity = 0.07f;
         for (float t = 0f; t < 1f; t += Time.deltaTime) { flash.color = new Color(1f, 0.95f, 0.8f, 0.9f * (1f - t)); yield return null; }
@@ -868,6 +1019,14 @@ public class BlastingSimulationManager : MonoBehaviour
         busy = false;
         SetPhase(Phase.Misfire, "PHASE 4  |  MISFIRE LOCKDOWN", "Disconnect the lead-in wires and short-circuit them at the exploder.");
         Guide(hWires);
+    }
+
+    // Second pressure wave through the strata ~0.45 s after the detonation rumble.
+    IEnumerator AfterShock()
+    {
+        yield return new WaitForSeconds(0.45f);
+        shake = Mathf.Max(shake, 0.3f);
+        Buzz(Haptic.Impact);
     }
 
     IEnumerator Flicker()
@@ -984,12 +1143,18 @@ public class BlastingSimulationManager : MonoBehaviour
         string circ;
         if (circuitTesting) circ = "<color=#38BDF8>" + liveOhm.ToString("0.00") + " ohm ...";
         else if (!ledger[L_CIRCUIT].tried) circ = "<color=#9FB0C4>NOT TESTED";
-        else circ = circuitOk ? "<color=#2ED573>" + circuitResistance.ToString("0.0") + " ohm OK" : "<color=#EB4D4B>" + circuitResistance.ToString("0.0") + " ohm FAULT";
-        string area = "<color=" + (postsCleared == 3 ? "#2ED573" : "#FCC721") + ">posts " + postsCleared + "/3";
-        string siren = sirenDone ? "<color=#2ED573>SOUNDED" : "<color=#9FB0C4>OFF";
-        string exp = fired ? "<color=#EB4D4B>FIRED" : (keyIn ? "<color=#FCC721>ARMED" : "<color=#9FB0C4>SAFE");
-        string mis = !fired ? "<color=#9FB0C4>-" : (cooled ? "<color=#2ED573>WAIT DONE" : (shorted ? "<color=#FCC721>COOLING" : "<color=#EB4D4B>HOLE #3"));
-        string err = violations == 0 ? "<color=#2ED573>0" : "<color=#EB4D4B>" + violations;
+        else circ = circuitOk ? "<color=#10B981>" + circuitResistance.ToString("0.0") + " ohm OK" : "<color=#EF4444>" + circuitResistance.ToString("0.0") + " ohm FAULT";
+        string area = "<color=" + (postsCleared == 3 ? "#10B981" : "#FBBF24") + ">posts " + postsCleared + "/3";
+        string siren = sirenDone ? "<color=#10B981>SOUNDED" : "<color=#9FB0C4>OFF";
+        string exp = fired ? "<color=#EF4444>FIRED" : (keyIn ? "<color=#FBBF24>ARMED" : "<color=#9FB0C4>SAFE");
+        string mis = !fired ? "<color=#9FB0C4>-" : (cooled ? "<color=#10B981>WAIT DONE" : (shorted ? "<color=#FBBF24>COOLING" : "<color=#EF4444>HOLE #3"));
+        if (exploderLedMat != null)
+        {
+            Color led = fired ? new Color(0.25f, 0.05f, 0.04f) : (keyIn ? ColYellow : new Color(0.06f, 0.35f, 0.2f));
+            exploderLedMat.SetColor("_BaseColor", led);
+            exploderLedMat.SetColor("_EmissionColor", led * 1.4f);
+        }
+        string err = violations == 0 ? "<color=#10B981>0" : "<color=#EF4444>" + violations;
         boardT.text = "CIRCUIT<pos=42%>" + circ + "</color>\nAREA<pos=42%>" + area + "</color>\nSIREN<pos=42%>" + siren + "</color>\nEXPLODER<pos=42%>" + exp + "</color>\nMISFIRE<pos=42%>" + mis + "</color>\nERRORS<pos=42%>" + err + "</color>";
     }
 
@@ -1016,6 +1181,7 @@ public class BlastingSimulationManager : MonoBehaviour
     // =================================================================
     void HandleInput()
     {
+        if (!cardOpen && !certOpen) ApplyGyro(Time.deltaTime);
         Pointer p = Pointer.current;
         if (p == null) return;
         Vector2 pos = p.position.ReadValue();
@@ -1030,7 +1196,7 @@ public class BlastingSimulationManager : MonoBehaviour
             if (dragged && !downBlocked)
             {
                 Vector2 d = p.delta.ReadValue() * lookSensitivity * (1080f / Mathf.Max(1, Screen.width));
-                lookYaw = Mathf.Clamp(lookYaw - d.x, -80f, 80f);
+                lookYaw = Mathf.Clamp(lookYaw - d.x, -110f, 110f);
                 lookPitch = Mathf.Clamp(lookPitch + d.y, -40f, 40f);
             }
         }
@@ -1039,6 +1205,25 @@ public class BlastingSimulationManager : MonoBehaviour
             down = false;
             if (!dragged && !downBlocked) Tap(pos);
         }
+    }
+
+    // Gyroscope look, remapped for every screen orientation and added on top of drag-to-look.
+    void ApplyGyro(float dt)
+    {
+        if (!useGyro || gyro == null || !gyro.enabled) return;
+        Vector3 rv = gyro.angularVelocity.ReadValue();
+        if (rv.sqrMagnitude < 0.0009f) return;
+        float k = Mathf.Rad2Deg * dt * gyroSensitivity;
+        float dy, dp;
+        switch (Screen.orientation)
+        {
+            case ScreenOrientation.LandscapeLeft: dy = -rv.x * k; dp = rv.y * k; break;
+            case ScreenOrientation.LandscapeRight: dy = rv.x * k; dp = -rv.y * k; break;
+            case ScreenOrientation.PortraitUpsideDown: dy = rv.y * k; dp = rv.x * k; break;
+            default: dy = -rv.y * k; dp = -rv.x * k; break;
+        }
+        lookYaw = Mathf.Clamp(lookYaw + dy, -110f, 110f);
+        lookPitch = Mathf.Clamp(lookPitch + dp, -40f, 40f);
     }
 
     bool OverMenu(Vector2 pos) { return menuBtnRT != null && RectTransformUtility.RectangleContainsScreenPoint(menuBtnRT, pos, null); }
@@ -1099,9 +1284,9 @@ public class BlastingSimulationManager : MonoBehaviour
         bool ok = cardMap[slot] == cardQuiz.ok;
         cardOk = ok;
         Sfx(ok ? cOk : cBad, 0.8f);
-        Buzz(ok ? Haptic.Success : Haptic.Failure);
+        Buzz(ok ? Haptic.Confirm : Haptic.Warning);
         foreach (Button b in optBtn) b.gameObject.SetActive(false);
-        cardResult.text = (ok ? "<color=#2ED573><b>CORRECT</b></color>\n" : "<color=#EB4D4B><b>INCORRECT</b></color>\n") + cardQuiz.why;
+        cardResult.text = (ok ? "<color=#10B981><b>CORRECT</b></color>\n" : "<color=#EF4444><b>INCORRECT</b></color>\n") + cardQuiz.why;
         contBtn.gameObject.SetActive(true);
     }
 
@@ -1130,14 +1315,14 @@ public class BlastingSimulationManager : MonoBehaviour
         certStampText.text = pass ? "PASS" : "FAIL";
         certStampText.color = verdict;
         certStampFrame.color = verdict;
-        certStatus.text = pass ? "<color=#2ED573>COMPETENT  -  CLEARED FOR SUPERVISED SHOTFIRING PRACTICE</color>"
-                               : "<color=#EB4D4B>NOT YET COMPETENT  -  RETRAINING REQUIRED</color>";
+        certStatus.text = pass ? "<color=#10B981>COMPETENT  -  CLEARED FOR SUPERVISED SHOTFIRING PRACTICE</color>"
+                               : "<color=#EF4444>NOT YET COMPETENT  -  RETRAINING REQUIRED</color>";
 
         int s = Mathf.FloorToInt(elapsed);
         certStats.text =
             "TRAINEE ID<pos=34%><b>" + traineeId + "</b>   <color=#9FB0C4>(" + traineeName + ")</color>\n" +
             "SCENARIO<pos=34%>02  -  CONTROLLED BLASTING & MISFIRE\n" +
-            "FINAL SCORE<pos=34%><b>" + sc + " / " + ledger.Length + "</b>   <color=#" + (pass ? "2ED573" : "EB4D4B") + "><b>" + pctInt + "%</b></color>   <color=#9FB0C4>(pass mark " + Mathf.RoundToInt(passPercent * 100f) + "%)</color>\n" +
+            "FINAL SCORE<pos=34%><b>" + sc + " / " + ledger.Length + "</b>   <color=#" + (pass ? "10B981" : "EF4444") + "><b>" + pctInt + "%</b></color>   <color=#9FB0C4>(pass mark " + Mathf.RoundToInt(passPercent * 100f) + "%)</color>\n" +
             "DRILL TIME<pos=34%>" + (s / 60).ToString("00") + ":" + (s % 60).ToString("00") + "   |   ERRORS  " + violations + "\n" +
             "ISSUED<pos=34%>" + System.DateTime.Now.ToString("dd MMM yyyy  HH:mm");
 
@@ -1254,7 +1439,6 @@ public class BlastingSimulationManager : MonoBehaviour
         // top bar
         Image bar = Pnl("TopBar", s, ColPanel);
         Strip(bar.rectTransform, 24, 24, 16, 150);
-        Rivets(bar.rectTransform, 12f);
         RawImage st = Stripe(bar.transform, 12);
         BottomStrip(st.rectTransform, 22, 22, 12, 12);
         phaseT = Txt(bar.transform, "PHASE 1  |  CIRCUIT CONTINUITY", 38, ColYellow, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true);
@@ -1316,7 +1500,7 @@ public class BlastingSimulationManager : MonoBehaviour
         cdFill.fillAmount = 0f;
 
         // toast
-        Image ts = Pnl("Toast", s, new Color(0.051f, 0.059f, 0.071f, 0.97f));
+        Image ts = Pnl("Toast", s, new Color(0.043f, 0.067f, 0.102f, 0.95f));
         Fixed(ts.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 130), new Vector2(940, 96));
         toastGroup = ts.gameObject.AddComponent<CanvasGroup>();
         toastGroup.alpha = 0f; toastGroup.blocksRaycasts = false;
@@ -1347,11 +1531,10 @@ public class BlastingSimulationManager : MonoBehaviour
         Image dim = NewImg("Dim", cardRoot.transform, new Color(0f, 0f, 0f, 0.75f));
         Fill(dim.rectTransform, 0, 0, 0, 0);
         dim.raycastTarget = true;
-        Image panel = Pnl("Panel", cardRoot.transform, new Color(0.051f, 0.059f, 0.071f, 0.99f));
+        Image panel = Pnl("Panel", cardRoot.transform, new Color(0.043f, 0.067f, 0.102f, 0.97f));
         panel.raycastTarget = true;
         cardPanel = panel.rectTransform;
         Fixed(cardPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(980, 820));
-        Rivets(cardPanel, 16f);
         RawImage st = Stripe(panel.transform, 14);
         Strip(st.rectTransform, 22, 22, 14, 14);
 
@@ -1386,11 +1569,10 @@ public class BlastingSimulationManager : MonoBehaviour
         Image dim = NewImg("Dim", certRoot.transform, new Color(0.01f, 0.012f, 0.015f, 0.9f));
         Fill(dim.rectTransform, 0, 0, 0, 0);
         dim.raycastTarget = true;
-        Image panel = Pnl("Panel", certRoot.transform, new Color(0.051f, 0.059f, 0.071f, 0.99f));
+        Image panel = Pnl("Panel", certRoot.transform, new Color(0.043f, 0.067f, 0.102f, 0.97f));
         panel.raycastTarget = true;
         certPanel = panel.rectTransform;
         Fixed(certPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(990, 1320));
-        Rivets(certPanel, 16f);
         Transform p = panel.transform;
         RawImage st = Stripe(p, 16);
         Strip(st.rectTransform, 22, 22, 16, 16);
@@ -1551,6 +1733,9 @@ public class BlastingSimulationManager : MonoBehaviour
         switch (kind)
         {
             case Haptic.Tick:       timings = new long[] { 0, 16 };                          amps = new int[] { 0, 100 }; break;
+            case Haptic.Confirm:    timings = new long[] { 0, 25, 40, 35 };                  amps = new int[] { 0, 150, 0, 215 }; break;                  // correct decision
+            case Haptic.Warning:    timings = new long[] { 0, 60, 50, 60, 50, 120 };         amps = new int[] { 0, 190, 0, 190, 0, 255 }; break;          // wrong decision
+            case Haptic.Impact:     timings = new long[] { 0, 90, 20, 160, 30, 120 };        amps = new int[] { 0, 255, 0, 210, 0, 140 }; break;          // pressure wave
             case Haptic.Probe:      timings = new long[] { 0, 12, 40, 12, 40, 14 };          amps = new int[] { 0, 90, 0, 130, 0, 160 }; break;           // test-lead contact crackle
             case Haptic.Clear:      timings = new long[] { 0, 30, 60, 60 };                  amps = new int[] { 0, 160, 0, 220 }; break;                  // sentry "all clear"
             case Haptic.KeyTurn:    timings = new long[] { 0, 35, 30, 90 };                  amps = new int[] { 0, 255, 0, 170 }; break;                  // click + detent
@@ -1655,27 +1840,17 @@ public class BlastingSimulationManager : MonoBehaviour
         Image edge = NewImg("Bevel", i.transform, ColEdge);
         edge.sprite = sprOutline; edge.type = Image.Type.Sliced;
         Fill(edge.rectTransform, 0, 0, 0, 0);
+        // Subtle top-edge specular highlight of the frosted glass.
+        Image spec = NewImg("Specular", i.transform, new Color(1f, 1f, 1f, 0.09f));
+        Strip(spec.rectTransform, 18, 18, 1.5f, 2f);
         return i;
-    }
-
-    void Rivets(RectTransform plate, float inset)
-    {
-        Vector2[] anchors = { new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f) };
-        for (int i = 0; i < anchors.Length; i++)
-        {
-            float sx = anchors[i].x < 0.5f ? inset : -inset;
-            float sy = anchors[i].y < 0.5f ? inset : -inset;
-            Image r = NewImg("Rivet", plate, new Color(1f, 1f, 1f, 0.16f));
-            r.sprite = sprRound; r.type = Image.Type.Simple;
-            Fixed(r.rectTransform, anchors[i], new Vector2(0.5f, 0.5f), new Vector2(sx, sy), new Vector2(7f, 7f));
-        }
     }
 
     RawImage Stripe(Transform p, float h)
     {
         RawImage r = NewRect("Stripe", p).gameObject.AddComponent<RawImage>();
-        r.texture = stripeTex; r.uvRect = new Rect(0f, 0f, 34f, h / 32f);
-        r.color = new Color(1f, 1f, 1f, 0.9f); r.raycastTarget = false;
+        r.texture = stripeTex; r.uvRect = new Rect(0f, 0f, 1f, 1f);
+        r.color = new Color(ColYellow.r, ColYellow.g, ColYellow.b, 0.85f); r.raycastTarget = false;
         return r;
     }
 
@@ -1753,24 +1928,6 @@ public class BlastingSimulationManager : MonoBehaviour
     // =================================================================
     //  PROCEDURAL TEXTURES / SPRITES (callers register them with Track)
     // =================================================================
-    static Texture2D NoiseTex(int n, float lo, float hi, int seed)
-    {
-        Texture2D t = new Texture2D(n, n, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, name = "BlastCoal (runtime)" };
-        Color32[] px = new Color32[n * n];
-        System.Random rng = new System.Random(seed);
-        for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++)
-            {
-                float v = Mathf.PerlinNoise(x * 0.06f + seed, y * 0.06f) * 0.6f + Mathf.PerlinNoise(x * 0.2f, y * 0.2f + seed) * 0.4f;
-                float g = Mathf.Lerp(lo, hi, v);
-                if (rng.NextDouble() < 0.004) g += 0.2f;
-                px[y * n + x] = new Color(g, g, g * 1.04f, 1f);
-            }
-        t.SetPixels32(px);
-        t.Apply(true, false);
-        return t;
-    }
-
     static Texture2D SoftTex()
     {
         Texture2D t = new Texture2D(64, 64, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "BlastSoft (runtime)" };
@@ -1787,13 +1944,21 @@ public class BlastingSimulationManager : MonoBehaviour
         return t;
     }
 
+    // Glowing accent hairline (replaces the old yellow/black hazard stripes): bright core
+    // fading towards both ends and softly across its height.
     static Texture2D StripeTex()
     {
-        Texture2D t = new Texture2D(32, 32, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, name = "BlastStripes (runtime)" };
-        Color32 y = new Color32(252, 199, 33, 255), d = new Color32(13, 15, 18, 255);
-        Color32[] px = new Color32[32 * 32];
-        for (int j = 0; j < 32; j++)
-            for (int i = 0; i < 32; i++) px[j * 32 + i] = (((i + j) / 8) % 2 == 0) ? y : d;
+        const int W = 128, H = 16;
+        Texture2D t = new Texture2D(W, H, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "BlastAccent (runtime)" };
+        Color32[] px = new Color32[W * H];
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < W; i++)
+            {
+                float across = 1f - Mathf.Abs((j + 0.5f) / H - 0.5f) * 2f;
+                float along = Mathf.Sin(Mathf.PI * (i + 0.5f) / W);
+                float a = Mathf.Pow(across, 3f) * Mathf.Pow(along, 0.6f);
+                px[j * W + i] = new Color(1f, 1f, 1f, a);
+            }
         t.SetPixels32(px);
         t.Apply(false, false);
         return t;

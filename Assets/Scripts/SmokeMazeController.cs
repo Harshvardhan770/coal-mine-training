@@ -1,33 +1,40 @@
 // =====================================================================================
 //  SmokeMazeController.cs
-//  CoalMineVR - Zero-visibility coal dust evacuation sequence (v2)
+//  CoalMineVR - Zero-visibility coal dust evacuation sequence (v3, cinematic)
 //  VIT Pune | CSE (AI & ML) | Guide: Prof. Kalyani Ghuge
 //
 //  Target: Unity 6 (6000.5.x) + URP 17.5, Android 10+ (API 29+), IL2CPP ARM64, 60 FPS.
 //
-//  ZERO-ASSET: canvases, layout, text, noise textures, chevron meshes, materials and the
-//  audio cues are all generated in code when StartSmokeEvacuation() runs, and destroyed
+//  ZERO-ASSET: canvases, layout, text, noise textures, sprites, board meshes, materials and
+//  the audio cues are all generated in code when StartSmokeEvacuation() runs, and destroyed
 //  again by Cleanup() (on success, failure, StopSmokeEvacuation(), OnDisable, OnDestroy).
 //
-//  v2 CHANGES
-//   - Completion API: StartSmokeEvacuation(Action<bool> onComplete) plus the
-//     OnEvacuationComplete event. Both fire exactly once per run with true (all checkpoints
-//     marked) or false (air reserve exhausted). StopSmokeEvacuation() never fires them.
-//     The parameterless StartSmokeEvacuation() overload is kept for old bindings.
-//   - Tethered chevrons: the active escape chevron rides a fixed world bearing and is kept
-//     3.0 - 4.5 m ahead of the trainee (clamped inside optional tunnel bounds), so walking
-//     with the joystick can never leave it behind. Screen-edge indicators point the way
-//     back when the trainee turns away from it.
-//   - Orientation-agnostic HUD: the tactical column follows Screen.safeArea and switches
-//     between a portrait band (below the drill HUD rows) and a landscape right-hand column,
-//     using the same canvas reference as MineSimulationManager's HUD so the two never overlap.
-//   - Multisensory feedback: every checkpoint, success and failure pairs a visual pulse, a
-//     synthesised cue and an Android VibrationEffect waveform.
+//  v3 CHANGES (cinematic upgrade)
+//   - Volumetric multi-layer coal dust: four oversized noise layers (far, domain-warped
+//     swirl, mid, near), each with its own UV drift, slow rotation / swing and scale
+//     breathing, so the dust churns instead of sliding. A warm cap-lamp hotspot lights the
+//     dust in the centre of view (soft-masked, faster lit-dust layer), and amber + crimson
+//     emergency strobes scatter softly through every layer (no full-screen white flash).
+//   - Heartbeat vignette: a lub-dub envelope whose rate climbs from ~60 bpm (full air) to
+//     ~140 bpm (empty) drives the vignette darkness / squeeze, a synthesised heart thump and
+//     the HR readout on the HUD. A slower breathing cycle stirs the near dust.
+//   - Retro-reflective escape boards: each checkpoint is a 3D board (dark backing box,
+//     bevelled face, amber reflective frame, three bright green reflective chevrons, a post
+//     with a reflective collar) drawn unlit with depth test off, plus a world-space
+//     TextMeshPro distance readout ("3.5 m") that is rewritten only when its value changes.
+//   - Obsidian-glass HUD: frosted glass panels with a thin 1.5 px light rim and top
+//     specular line, no rivets or hazard stripes; still safe-area and orientation aware.
+//
+//  COMPLETION API (unchanged since v2)
+//   StartSmokeEvacuation(Action<bool> onComplete) plus the OnEvacuationComplete event. Both
+//   fire exactly once per run with true (all checkpoints marked) or false (air reserve
+//   exhausted). StopSmokeEvacuation() never fires them. The parameterless overload is kept.
 //
 //  RENDER ORDER (the reason there are two canvases)
 //   1. The mine, drawn by the camera as normal.
 //   2. Smoke canvas: ScreenSpaceCamera, sorting order 50. It sits close to the lens.
-//   3. Escape chevrons: world-space meshes, renderer sorting order 60, depth test off.
+//   3. Escape boards: world-space meshes, renderer sorting order 60 (readout 61), depth
+//      test off, so they pop through the dust and cannot be hidden by the coal ribs.
 //   4. Tactical HUD: ScreenSpaceOverlay, sorting order 99, one below the drill HUD (100), so
 //      the drill's own buttons, toasts and debrief stay on top.
 //
@@ -37,6 +44,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
@@ -77,22 +85,42 @@ public class SmokeMazeController : MonoBehaviour
     [SerializeField] private bool enableHaptics = true;
 
     // ---------------------------------------------------------------- Palette (shared design language)
-    // Graphite chassis, machined-steel bevel, one meaning per accent:
-    // amber = instruction, crimson = danger, green = escape / verified, cyan = telemetry.
-    private static readonly Color32 Graphite = new Color32(0x0D, 0x0F, 0x12, 0xFF);
-    private static readonly Color32 Bevel = new Color32(0x2A, 0x31, 0x3D, 0xFF);
-    private static readonly Color32 SafetyYellow = new Color32(0xFC, 0xC7, 0x21, 0xFF);
-    private static readonly Color32 HazardRed = new Color32(0xEB, 0x4D, 0x4B, 0xFF);
-    private static readonly Color32 EscapeGreen = new Color32(0x2E, 0xD5, 0x73, 0xFF);
-    private static readonly Color32 TelemetryCyan = new Color32(0x38, 0xBD, 0xF8, 0xFF);
-    private static readonly Color TextLight = new Color(0.92f, 0.93f, 0.94f);
-    private static readonly Color TextMuted = new Color(0.6f, 0.63f, 0.67f);
+    // Obsidian glass chassis, one meaning per accent:
+    // amber = instruction, red = danger, emerald = escape / verified, cyan = telemetry.
+    private static readonly Color32 Obsidian = new Color32(0x06, 0x09, 0x0E, 0xFF);
+    private static readonly Color32 Glass = new Color32(0x0E, 0x15, 0x20, 0xD1);      // ~0.82
+    private static readonly Color32 Amber = new Color32(0xF5, 0x9E, 0x0B, 0xFF);
+    private static readonly Color32 AmberLight = new Color32(0xFB, 0xBF, 0x24, 0xFF);
+    private static readonly Color32 Cyan = new Color32(0x0E, 0xA5, 0xE9, 0xFF);
+    private static readonly Color32 CyanLight = new Color32(0x38, 0xBD, 0xF8, 0xFF);
+    private static readonly Color32 Emerald = new Color32(0x10, 0xB9, 0x81, 0xFF);
+    private static readonly Color32 HazardRed = new Color32(0xEF, 0x44, 0x44, 0xFF);
+    private static readonly Color RimLight = new Color(1f, 1f, 1f, 0.14f);
+    private static readonly Color TextLight = new Color(0.92f, 0.94f, 0.96f);
+    private static readonly Color TextMuted = new Color(0.58f, 0.64f, 0.71f);
+    private static readonly Color LampWarm = new Color(1f, 0.85f, 0.6f);
+
+    // Board materials (vertex colours; the board is unlit so the reflective stripes pop).
+    private static readonly Color32 ChevronDeep = new Color32(0x06, 0x5F, 0x46, 0xFF);
+    private static readonly Color32 ChevronHot = new Color32(0xB9, 0xFF, 0xE0, 0xFF);
+    private static readonly Color32 BoxLight = new Color32(0x2C, 0x36, 0x45, 0xFF);
+    private static readonly Color32 BoxMid = new Color32(0x16, 0x1D, 0x28, 0xFF);
+    private static readonly Color32 BoxDark = new Color32(0x0A, 0x0E, 0x15, 0xFF);
+    private static readonly Color32 BevelLight = new Color32(0x3A, 0x46, 0x58, 0xFF);
+    private static readonly Color32 BevelDark = new Color32(0x0B, 0x10, 0x18, 0xFF);
 
     // Three checkpoints, offset left and right so the trainee must turn to find each one.
     // Portrait shows only about 17 degrees either side of centre, so all of these start off-screen.
     private static readonly float[] NodeYawOffsets = { -38f, 46f, -30f };
     private const int ChevronCount = 3;
     private const int VertsPerChevron = 8;
+    private const int BorderVerts = 16;
+    private const float LabelCentreY = -0.89f;
+    private const float HeartDubOffset = 0.17f;   // seconds between "lub" and "dub" (audio and vignette)
+    private const float LayerSpan = 2800f;        // smoke quads are squares this size so rotation never shows a corner
+
+    // Distance readouts are cached per tenth of a metre, so a value is formatted once per app run.
+    private static readonly string[] DistanceCache = new string[256];
 
     // ---------------------------------------------------------------- Public API / state
     /// <summary>Fired once per run: true = all checkpoints marked, false = air reserve exhausted.
@@ -124,7 +152,11 @@ public class SmokeMazeController : MonoBehaviour
     private float density;              // 0 = clear, 1 = full smoke
     private float flowBoost;            // extra scroll speed: the dust front rushing in
     private float breathPhase;
-    private Vector2 nearOffset, farOffset;
+    private float strobeClock;
+    private float beatTime;             // seconds since the last "lub"
+    private float heartEnvelope;        // 0..1, the current heartbeat thump
+    private float currentBpm = 60f;
+    private Vector2 lampOffset;
 
     // Escape heading / tunnel bounds supplied by the drill (optional).
     private bool hasHeading;
@@ -136,13 +168,33 @@ public class SmokeMazeController : MonoBehaviour
     private readonly List<Texture2D> generatedTextures = new List<Texture2D>();
     private readonly List<AudioClip> generatedClips = new List<AudioClip>();
     private GameObject atmosphereRoot, hudRoot;
-    private Material chevronMaterial;
+    private Material chevronMaterial, labelMaterial;
+    private Sprite circleSprite;
+    private Texture2D vignetteTexture;
     private AudioSource audioSource;
-    private AudioClip markClip, clearClip, failClip;
+    private AudioClip markClip, clearClip, failClip, heartClip;
 
     // Atmosphere
+    private struct SmokeLayer
+    {
+        public RawImage img;
+        public RectTransform rt;
+        public Vector2 offset;      // current UV offset
+        public Vector2 drift;       // UV units per second
+        public Vector2 tiling;      // UV size of the quad
+        public float spin;          // continuous rotation, degrees per second
+        public float angle;         // integrated rotation
+        public float swing;         // oscillating rotation amplitude, degrees
+        public float swingRate;     // oscillation frequency, Hz
+        public float phase;
+        public Color tint;
+        public float alpha;
+        public float scatter;       // how strongly strobes and breathing light this layer
+    }
+    private SmokeLayer[] layers;
     private Image smokeBase;
-    private RawImage smokeFar, smokeNear, vignette;
+    private RawImage lampGlow, lampDust, strobeAmber, strobeRed, vignette;
+    private RectTransform lampGlowRT, lampBeamRT, vignetteRT;
 
     // HUD
     private CanvasScaler hudScaler;
@@ -150,23 +202,28 @@ public class SmokeMazeController : MonoBehaviour
     private RectTransform safeRoot, column;
     private Rect lastSafeArea;
     private Vector2Int lastScreen;
-    private Image alertBar, flashImage;
-    private TextMeshProUGUI gaugeValue, guidanceText;
+    private Image alertBar, heartDot;
+    private RawImage flashImage;
+    private TextMeshProUGUI gaugeValue, guidanceText, heartText;
     private RectTransform gaugeFill;
     private Image gaugeFillImage;
     private Image[] pips;
     private CanvasGroup edgeLeft, edgeRight;
     private int lastGaugeTenths = -1;
     private int lastGuidanceState = -1;
+    private int lastBpmShown = -1;
     private float guidanceHoldUntil;
     private float flashAlpha;
     private Color flashColor = Color.clear;
 
-    // Current chevron
+    // Current escape board
     private GameObject currentNode;
     private Mesh currentMesh;
     private Color32[] nodeColors;
     private int chevronFirstVertex;
+    private int borderFirstVertex;
+    private TextMeshPro distanceLabel;
+    private int lastDistanceTenths = -1;
     private Vector3 nodeDir;            // world-space horizontal bearing of the active chevron
     private float nodeHeight;           // height offset relative to the camera
 
@@ -207,8 +264,15 @@ public class SmokeMazeController : MonoBehaviour
         density = 0f;
         flowBoost = 1f;
         breathPhase = 0f;
+        strobeClock = 0f;
+        beatTime = 0f;
+        heartEnvelope = 0f;
+        currentBpm = 60f;
+        lampOffset = Vector2.zero;
         lastGaugeTenths = -1;
         lastGuidanceState = -1;
+        lastBpmShown = -1;
+        lastDistanceTenths = -1;
         guidanceHoldUntil = 0f;
         flashAlpha = 0f;
 
@@ -277,7 +341,7 @@ public class SmokeMazeController : MonoBehaviour
     // =====================================================================================
     IEnumerator SmokeAndEscapeSequence(int token)
     {
-        SetGuidance("ZERO VISIBILITY. STAY CALM. LOOK FOR THE GREEN REFLECTIVE MARKERS.", SafetyYellow);
+        SetGuidance("ZERO VISIBILITY. STAY CALM. LOOK FOR THE GREEN REFLECTIVE MARKERS.", AmberLight);
         UpdateGauge();
         Pulse(HazardRed, 0.35f);
         Buzz(HapticKind.Warning);
@@ -317,8 +381,8 @@ public class SmokeMazeController : MonoBehaviour
         Failed = false;
         running = false;
         SetEdgeIndicators(0, 0f);
-        SetGuidance("FRESH-AIR POINT REACHED. DUST CLEARING - STAY ALERT.", EscapeGreen);
-        Pulse(EscapeGreen, 0.45f);
+        SetGuidance("FRESH-AIR POINT REACHED. DUST CLEARING - STAY ALERT.", Emerald);
+        Pulse(Emerald, 0.45f);
         PlayCue(clearClip, 0.9f);
         Buzz(HapticKind.Success);
 
@@ -412,36 +476,118 @@ public class SmokeMazeController : MonoBehaviour
         return 1f - Mathf.Clamp01(airRemaining / Mathf.Max(0.01f, airReserveSeconds));
     }
 
+    static float Bump(float t, float centre, float width)
+    {
+        float x = (t - centre) / width;
+        return Mathf.Exp(-x * x);
+    }
+
+    // Soft emergency-beacon flash: 2 % attack, then an exponential tail. phase / start in 0..1.
+    static float StrobeEnvelope(float phase, float start)
+    {
+        float d = Mathf.Repeat(phase - start, 1f);
+        if (d < 0.02f) return d / 0.02f;
+        return Mathf.Exp(-(d - 0.02f) * 14f);
+    }
+
+    // The heart rate is integrated as a beat clock, so a rate change never makes the pulse jump.
+    void UpdateHeartbeat(float dt, float urgency)
+    {
+        currentBpm = Mathf.Lerp(60f, 140f, urgency);
+        float period = 60f / currentBpm;
+        beatTime += dt;
+        if (beatTime >= period)
+        {
+            beatTime = Mathf.Repeat(beatTime - period, period);
+            if (running && density > 0.6f) PlayCue(heartClip, Mathf.Lerp(0.28f, 0.75f, urgency));
+        }
+        float lub = Bump(beatTime, 0.03f, 0.05f);
+        float dub = Bump(beatTime, 0.03f + HeartDubOffset, 0.055f);
+        heartEnvelope = Mathf.Clamp01(lub + 0.7f * dub);
+    }
+
     void AnimateAtmosphere()
     {
+        if (layers == null || smokeBase == null || vignette == null) return;
         float dt = Time.deltaTime;
+        float now = Time.time;
         flowBoost = Mathf.MoveTowards(flowBoost, 0f, dt * 0.45f);
-
-        // Two noise layers drift in different directions at different speeds, which gives depth
-        // without particles. It costs two scrolling quads, so it holds 60 FPS on mobile.
         float speed = 1f + flowBoost * 14f;
-        nearOffset += new Vector2(0.018f, -0.03f) * speed * dt;
-        farOffset += new Vector2(-0.009f, -0.012f) * speed * dt;
-        nearOffset.x = Mathf.Repeat(nearOffset.x, 1f);
-        nearOffset.y = Mathf.Repeat(nearOffset.y, 1f);
-        farOffset.x = Mathf.Repeat(farOffset.x, 1f);
-        farOffset.y = Mathf.Repeat(farOffset.y, 1f);
-        smokeNear.uvRect = new Rect(nearOffset.x, nearOffset.y, 1.2f, 2.1f);
-        smokeFar.uvRect = new Rect(farOffset.x, farOffset.y, 0.7f, 1.2f);
-
-        Color32 g = Graphite;
-        smokeBase.color = new Color32(g.r, g.g, g.b, (byte)(density * 205f));
-        smokeFar.color = new Color(0.05f, 0.05f, 0.05f, density * 0.75f);
-        smokeNear.color = new Color(0.03f, 0.03f, 0.03f, density * 0.6f);
-
-        // The vignette breathes, and the rate climbs from calm to panicked as air runs out.
-        // Rate changes are integrated into a phase so the pulse never jumps.
         float urgency = Urgency();
+
+        // Breathing stirs the near dust; the rate climbs from calm to panicked as air runs out.
         breathPhase += dt * Mathf.Lerp(1.6f, 4.8f, urgency);
         float breath = 0.5f + 0.5f * Mathf.Sin(breathPhase);
-        Color tint = Color.Lerp(Color.black, new Color(0.28f, 0.02f, 0.01f), urgency);
-        tint.a = density * Mathf.Lerp(0.55f, 0.95f, urgency) * (0.82f + 0.18f * breath);
+
+        UpdateHeartbeat(dt, urgency);
+
+        // Amber and crimson beacons alternate; their light scatters into every dust layer.
+        strobeClock += dt;
+        float strobePeriod = Mathf.Lerp(2.4f, 1.3f, urgency);
+        float strobePhase = Mathf.Repeat(strobeClock, strobePeriod) / strobePeriod;
+        float strobeGain = density * (Succeeded ? 0.35f : Mathf.Lerp(0.65f, 1f, urgency));
+        float amberEnv = StrobeEnvelope(strobePhase, 0f) * strobeGain;
+        float redEnv = StrobeEnvelope(strobePhase, 0.5f) * strobeGain;
+        Color amberC = Amber;
+        Color redC = HazardRed;
+        Color scatter = amberC * amberEnv + redC * redEnv;
+
+        Color32 o = Obsidian;
+        smokeBase.color = new Color32(o.r, o.g, o.b, (byte)(Mathf.Clamp01(density) * 205f));
+
+        // Each layer drifts, swings / spins and breathes in scale at its own rate. Different
+        // rates per layer read as turbulence; it costs a handful of quads and no particles.
+        for (int i = 0; i < layers.Length; i++)
+        {
+            ref SmokeLayer L = ref layers[i];
+            if (L.img == null) continue;
+            L.offset.x = Mathf.Repeat(L.offset.x + L.drift.x * speed * dt, 1f);
+            L.offset.y = Mathf.Repeat(L.offset.y + L.drift.y * speed * dt, 1f);
+            float swell = 1f + 0.07f * Mathf.Sin(now * L.swingRate * 10.7f + L.phase);
+            L.img.uvRect = new Rect(L.offset.x, L.offset.y, L.tiling.x * swell, L.tiling.y * swell);
+
+            L.angle = Mathf.Repeat(L.angle + L.spin * dt, 360f);
+            float a = L.angle + L.swing * Mathf.Sin(now * L.swingRate * 6.2832f + L.phase);
+            L.rt.localRotation = Quaternion.Euler(0f, 0f, a);
+            float s = 1f + 0.04f * Mathf.Sin(now * L.swingRate * 4.1f + L.phase * 1.3f);
+            L.rt.localScale = new Vector3(s, s, 1f);
+
+            Color c = L.tint + scatter * (0.32f * L.scatter);
+            c.a = Mathf.Clamp01(density * L.alpha * (0.9f + 0.2f * breath * L.scatter));
+            L.img.color = c;
+        }
+
+        // Cap lamp: a warm hotspot plus a faster lit-dust layer, both swaying with the breath.
+        float flicker = 0.92f + 0.08f * Mathf.PerlinNoise(now * 2.7f, 0.37f);
+        Vector2 bob = new Vector2(0f, -30f + Mathf.Sin(breathPhase) * 10f);
+        if (lampGlow != null)
+        {
+            Color lc = LampWarm;
+            lc.a = density * 0.17f * flicker;
+            lampGlow.color = lc;
+            lampGlowRT.anchoredPosition = bob;
+        }
+        if (lampDust != null)
+        {
+            lampOffset.x = Mathf.Repeat(lampOffset.x + 0.03f * speed * dt, 1f);
+            lampOffset.y = Mathf.Repeat(lampOffset.y - 0.05f * speed * dt, 1f);
+            lampDust.uvRect = new Rect(lampOffset.x, lampOffset.y, 0.9f, 0.9f);
+            lampDust.color = new Color(1f, 0.78f, 0.46f, density * 0.22f * flicker);
+            lampBeamRT.anchoredPosition = bob;
+        }
+
+        if (strobeAmber != null) strobeAmber.color = new Color(amberC.r, amberC.g, amberC.b, amberEnv * 0.24f);
+        if (strobeRed != null) strobeRed.color = new Color(redC.r, redC.g, redC.b, redEnv * 0.24f);
+
+        // Heartbeat vignette: darker and redder as air runs out, squeezing on each lub-dub.
+        Color tint = Color.Lerp(new Color(0.01f, 0.015f, 0.02f), new Color(0.30f, 0.02f, 0.02f), urgency);
+        tint += redC * (redEnv * 0.15f);
+        tint.a = Mathf.Clamp01(density * (Mathf.Lerp(0.52f, 0.86f, urgency)
+                                         + heartEnvelope * Mathf.Lerp(0.07f, 0.2f, urgency)
+                                         + (breath - 0.5f) * 0.05f));
         vignette.color = tint;
+        float vs = 1f - heartEnvelope * Mathf.Lerp(0.015f, 0.045f, urgency);
+        vignetteRT.localScale = new Vector3(vs, vs, 1f);
     }
 
     void AnimateAlert()
@@ -452,6 +598,21 @@ public class SmokeMazeController : MonoBehaviour
         Color c = HazardRed;
         c.a = 0.55f + 0.45f * Mathf.Sin(Time.time * rate);
         alertBar.color = c;
+
+        if (heartDot != null)
+        {
+            float s = 1f + 0.55f * heartEnvelope;
+            heartDot.rectTransform.localScale = new Vector3(s, s, 1f);
+        }
+        if (heartText != null)
+        {
+            int bpm = Mathf.RoundToInt(currentBpm);
+            if (bpm != lastBpmShown)
+            {
+                lastBpmShown = bpm;
+                heartText.text = bpm.ToString(CultureInfo.InvariantCulture) + " BPM";
+            }
+        }
     }
 
     void Pulse(Color c, float alpha)
@@ -460,12 +621,13 @@ public class SmokeMazeController : MonoBehaviour
         flashAlpha = Mathf.Max(flashAlpha, alpha);
     }
 
+    // The feedback pulse is a coloured rim glow (vignette shaped), never a full-screen flash.
     void AnimateFlash()
     {
         if (flashImage == null) return;
         flashAlpha = Mathf.MoveTowards(flashAlpha, 0f, Time.deltaTime * 1.6f);
         Color c = flashColor;
-        c.a = flashAlpha * 0.45f;
+        c.a = flashAlpha * 0.55f;
         flashImage.color = c;
     }
 
@@ -524,8 +686,8 @@ public class SmokeMazeController : MonoBehaviour
         gaugeFill.anchorMax = new Vector2(Mathf.Max(0.002f, frac), 1f);
 
         Color col = frac > 0.5f
-            ? Color.Lerp(SafetyYellow, EscapeGreen, (frac - 0.5f) * 2f)
-            : Color.Lerp(HazardRed, SafetyYellow, frac * 2f);
+            ? Color.Lerp(Amber, Emerald, (frac - 0.5f) * 2f)
+            : Color.Lerp(HazardRed, Amber, frac * 2f);
         gaugeFillImage.color = col;
 
         // Rewrite the text at most ten times a second: TMP mesh rebuilds are the costly part.
@@ -533,13 +695,13 @@ public class SmokeMazeController : MonoBehaviour
         if (tenths != lastGaugeTenths)
         {
             lastGaugeTenths = tenths;
-            gaugeValue.text = (tenths / 10f).ToString("0.0") + " s";
-            gaugeValue.color = frac < 0.34f ? (Color)HazardRed : (Color)TelemetryCyan;
+            gaugeValue.text = (tenths / 10f).ToString("0.0", CultureInfo.InvariantCulture) + " s";
+            gaugeValue.color = frac < 0.34f ? (Color)HazardRed : (Color)CyanLight;
         }
     }
 
     // =====================================================================================
-    //  ESCAPE NODES
+    //  ESCAPE BOARDS
     // =====================================================================================
     Vector3 BaseHeading()
     {
@@ -560,23 +722,27 @@ public class SmokeMazeController : MonoBehaviour
         nodeDir.Normalize();
         nodeHeight = UnityEngine.Random.Range(-0.25f, 0.35f);
 
-        currentNode = new GameObject("EscapeChevron_" + nodesCleared);
+        currentNode = new GameObject("EscapeBoard_" + nodesCleared);
         currentNode.transform.localScale = Vector3.one * nodeScale;
         // Seed at the preferred distance, then let the tether snap it into the legal range.
         currentNode.transform.position = cam.transform.position + nodeDir * nodeDistance + Vector3.up * nodeHeight;
         UpdateNodeTether(true);
 
-        currentMesh = BuildChevronMesh();
+        currentMesh = BuildBoardMesh();
         currentNode.AddComponent<MeshFilter>().sharedMesh = currentMesh;
         MeshRenderer mr = currentNode.AddComponent<MeshRenderer>();
         mr.sharedMaterial = GetChevronMaterial();
         mr.sortingOrder = 60;
         mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         mr.receiveShadows = false;
+
+        BuildDistanceLabel();
+        lastDistanceTenths = -1;
         lastGuidanceState = -1;
+        if (pips != null && nodesCleared < pips.Length) pips[nodesCleared].color = Amber;
     }
 
-    // Keeps the active chevron on its world bearing, 3.0 - 4.5 m ahead of the trainee and inside
+    // Keeps the active board on its world bearing, 3.0 - 4.5 m ahead of the trainee and inside
     // the tunnel. Walking towards it pushes it on; walking away pulls it along. It can never end
     // up behind the trainee, so a blind trainee can always recover it by turning.
     void UpdateNodeTether(bool snap)
@@ -608,61 +774,103 @@ public class SmokeMazeController : MonoBehaviour
     {
         if (chevronMaterial != null) return chevronMaterial;
         // UI/Default multiplies vertex colour, needs no texture, is in the default build shaders
-        // and renders in URP's unlit pass. unity_GUIZTestMode = Always stops the coal ribs hiding
-        // a marker, because the checkpoints are placed relative to the view, not the tunnel.
+        // and renders unlit in URP. unity_GUIZTestMode = Always stops the coal ribs hiding a
+        // marker, because the checkpoints are placed relative to the view, not the tunnel.
+        // Sprites/Default also uses vertex colour; URP Unlit is a last resort that keeps it visible.
         Shader s = Shader.Find("UI/Default");
         if (s == null) s = Shader.Find("Sprites/Default");
+        if (s == null) s = Shader.Find("Universal Render Pipeline/Unlit");
+        if (s == null)
+        {
+            Debug.LogWarning("[SmokeMaze] No unlit shader found for the escape boards.");
+            return null;
+        }
         chevronMaterial = new Material(s);
-        chevronMaterial.name = "EscapeChevronMat (runtime)";
-        chevronMaterial.SetInt("unity_GUIZTestMode", (int)UnityEngine.Rendering.CompareFunction.Always);
+        chevronMaterial.name = "EscapeBoardMat (runtime)";
+        chevronMaterial.SetFloat("unity_GUIZTestMode", (float)UnityEngine.Rendering.CompareFunction.Always);
         return chevronMaterial;
     }
 
-    // One mesh holds halo, backing plate, border and chevrons. With depth test off, triangles
-    // draw in list order, so the order they are added here is the visual stacking order.
-    Mesh BuildChevronMesh()
+    // The board is drawn with depth test off, so triangles draw in list order: back to front.
+    // It always yaws to face the trainee, so this painter's order is correct for the box.
+    Mesh BuildBoardMesh()
     {
-        List<Vector3> v = new List<Vector3>();
-        List<Color32> c = new List<Color32>();
-        List<int> tri = new List<int>();
+        List<Vector3> v = new List<Vector3>(192);
+        List<Color32> c = new List<Color32>(192);
+        List<int> tri = new List<int>(320);
 
-        // Soft glow from a vertex-coloured fan: a radial gradient with no texture.
+        // 1. Soft green glow behind the board (vertex-coloured fan: a radial gradient, no texture).
         const int segments = 28;
-        const float haloRadius = 1.45f;
-        Color32 haloCentre = new Color32(EscapeGreen.r, EscapeGreen.g, EscapeGreen.b, 120);
-        Color32 haloEdge = new Color32(EscapeGreen.r, EscapeGreen.g, EscapeGreen.b, 0);
-        v.Add(new Vector3(0f, 0.08f, 0f));
+        const float haloRadius = 1.4f;
+        Color32 haloCentre = new Color32(Emerald.r, Emerald.g, Emerald.b, 105);
+        Color32 haloEdge = new Color32(Emerald.r, Emerald.g, Emerald.b, 0);
+        int hc = v.Count;
+        v.Add(new Vector3(0f, 0.09f, 0.07f));
         c.Add(haloCentre);
         for (int i = 0; i < segments; i++)
         {
             float a = Mathf.PI * 2f * i / segments;
-            v.Add(new Vector3(Mathf.Cos(a) * haloRadius, 0.08f + Mathf.Sin(a) * haloRadius, 0f));
+            v.Add(new Vector3(Mathf.Cos(a) * haloRadius, 0.09f + Mathf.Sin(a) * haloRadius, 0.07f));
             c.Add(haloEdge);
-            tri.Add(0);
-            tri.Add(1 + i);
-            tri.Add(1 + (i + 1) % segments);
+            tri.Add(hc);
+            tri.Add(hc + 1 + i);
+            tri.Add(hc + 1 + (i + 1) % segments);
         }
 
-        // Graphite plate with a safety-yellow frame, like a real reflective roadway board.
-        const float px = 0.6f, pBottom = -0.62f, pTop = 0.78f, frame = 0.045f;
-        AddQuad(v, c, tri, new Vector2(-px, pBottom), new Vector2(px, pBottom), new Vector2(px, pTop), new Vector2(-px, pTop), new Color32(0x0D, 0x0F, 0x12, 235));
-        AddQuad(v, c, tri, new Vector2(-px, pTop - frame), new Vector2(px, pTop - frame), new Vector2(px, pTop), new Vector2(-px, pTop), SafetyYellow);
-        AddQuad(v, c, tri, new Vector2(-px, pBottom), new Vector2(px, pBottom), new Vector2(px, pBottom + frame), new Vector2(-px, pBottom + frame), SafetyYellow);
-        AddQuad(v, c, tri, new Vector2(-px, pBottom), new Vector2(-px + frame, pBottom), new Vector2(-px + frame, pTop), new Vector2(-px, pTop), SafetyYellow);
-        AddQuad(v, c, tri, new Vector2(px - frame, pBottom), new Vector2(px, pBottom), new Vector2(px, pTop), new Vector2(px - frame, pTop), SafetyYellow);
+        // 2. Post with a reflective amber collar, behind the board and the readout.
+        const float postW = 0.055f, postTop = -0.6f, postBottom = -1.6f, zp = 0.02f;
+        Quad(v, c, tri, new Vector3(-postW, postBottom, zp), new Vector3(postW, postBottom, zp),
+             new Vector3(postW, postTop, zp), new Vector3(-postW, postTop, zp), BoxDark, BoxLight);
+        Quad(v, c, tri, new Vector3(-postW, -1.36f, zp - 0.004f), new Vector3(postW, -1.36f, zp - 0.004f),
+             new Vector3(postW, -1.27f, zp - 0.004f), new Vector3(-postW, -1.27f, zp - 0.004f), Amber, AmberLight);
 
-        // Three stacked chevrons pointing up: "proceed ahead" in mine signage.
+        // 3. Backing box: back face, then the four sides (top catches the cap lamp), then the face.
+        const float px = 0.62f, pb = -0.62f, pt = 0.80f, zf = -0.04f, zb = 0.04f;
+        Quad(v, c, tri, new Vector3(-px, pb, zb), new Vector3(px, pb, zb), new Vector3(px, pt, zb), new Vector3(-px, pt, zb), BoxDark, BoxDark);
+        Quad(v, c, tri, new Vector3(-px, pt, zf), new Vector3(px, pt, zf), new Vector3(px, pt, zb), new Vector3(-px, pt, zb), BoxLight, BoxMid);
+        Quad(v, c, tri, new Vector3(-px, pb, zf), new Vector3(px, pb, zf), new Vector3(px, pb, zb), new Vector3(-px, pb, zb), BoxDark, BoxDark);
+        Quad(v, c, tri, new Vector3(-px, pb, zb), new Vector3(-px, pb, zf), new Vector3(-px, pt, zf), new Vector3(-px, pt, zb), BoxDark, BoxMid);
+        Quad(v, c, tri, new Vector3(px, pb, zf), new Vector3(px, pb, zb), new Vector3(px, pt, zb), new Vector3(px, pt, zf), BoxDark, BoxMid);
+        Color32 face = new Color32(Obsidian.r, Obsidian.g, Obsidian.b, 250);
+        Quad(v, c, tri, new Vector3(-px, pb, zf), new Vector3(px, pb, zf), new Vector3(px, pt, zf), new Vector3(-px, pt, zf), face, face);
+
+        // 4. Chamfered bevel ring around the face.
+        const float bi = 0.045f;
+        const float zr = zf - 0.012f;
+        Quad(v, c, tri, new Vector3(-px + bi, pt - bi, zr), new Vector3(px - bi, pt - bi, zr), new Vector3(px, pt, zf), new Vector3(-px, pt, zf), BevelLight, BevelLight);
+        Quad(v, c, tri, new Vector3(-px, pb, zf), new Vector3(px, pb, zf), new Vector3(px - bi, pb + bi, zr), new Vector3(-px + bi, pb + bi, zr), BevelDark, BevelDark);
+        Quad(v, c, tri, new Vector3(-px, pb, zf), new Vector3(-px + bi, pb + bi, zr), new Vector3(-px + bi, pt - bi, zr), new Vector3(-px, pt, zf), BoxMid, BoxMid);
+        Quad(v, c, tri, new Vector3(px - bi, pb + bi, zr), new Vector3(px, pb, zf), new Vector3(px, pt, zf), new Vector3(px - bi, pt - bi, zr), BoxMid, BoxMid);
+
+        // 5. Amber retro-reflective frame (animated: 4 quads = BorderVerts vertices).
+        const float fo = px - bi - 0.012f, fw = 0.05f, zfr = zr - 0.004f;
+        const float ft = pt - bi - 0.012f, fbt = pb + bi + 0.012f;
+        borderFirstVertex = v.Count;
+        Quad(v, c, tri, new Vector3(-fo, ft - fw, zfr), new Vector3(fo, ft - fw, zfr), new Vector3(fo, ft, zfr), new Vector3(-fo, ft, zfr), Amber, Amber);
+        Quad(v, c, tri, new Vector3(-fo, fbt, zfr), new Vector3(fo, fbt, zfr), new Vector3(fo, fbt + fw, zfr), new Vector3(-fo, fbt + fw, zfr), Amber, Amber);
+        Quad(v, c, tri, new Vector3(-fo, fbt + fw, zfr), new Vector3(-fo + fw, fbt + fw, zfr), new Vector3(-fo + fw, ft - fw, zfr), new Vector3(-fo, ft - fw, zfr), Amber, Amber);
+        Quad(v, c, tri, new Vector3(fo - fw, fbt + fw, zfr), new Vector3(fo, fbt + fw, zfr), new Vector3(fo, ft - fw, zfr), new Vector3(fo - fw, ft - fw, zfr), Amber, Amber);
+
+        // 6. Three stacked green reflective chevrons pointing up: "proceed ahead" in mine signage.
+        const float zc = zfr - 0.006f;
         chevronFirstVertex = v.Count;
-        const float halfWidth = 0.42f, rise = 0.24f, thickness = 0.14f, spacing = 0.33f;
+        const float halfWidth = 0.40f, rise = 0.22f, thickness = 0.13f, spacing = 0.32f;
         for (int i = 0; i < ChevronCount; i++)
         {
-            float y = -0.46f + i * spacing;
-            AddQuad(v, c, tri, new Vector2(-halfWidth, y), new Vector2(0f, y + rise), new Vector2(0f, y + rise + thickness), new Vector2(-halfWidth, y + thickness), EscapeGreen);
-            AddQuad(v, c, tri, new Vector2(0f, y + rise), new Vector2(halfWidth, y), new Vector2(halfWidth, y + thickness), new Vector2(0f, y + rise + thickness), EscapeGreen);
+            float y = -0.44f + i * spacing;
+            Quad(v, c, tri, new Vector3(-halfWidth, y, zc), new Vector3(0f, y + rise, zc), new Vector3(0f, y + rise + thickness, zc), new Vector3(-halfWidth, y + thickness, zc), Emerald, Emerald);
+            Quad(v, c, tri, new Vector3(0f, y + rise, zc), new Vector3(halfWidth, y, zc), new Vector3(halfWidth, y + thickness, zc), new Vector3(0f, y + rise + thickness, zc), Emerald, Emerald);
         }
 
+        // 7. Distance readout plate under the board, amber rimmed; the TMP text sits in front.
+        const float lw = 0.46f, lb = LabelCentreY - 0.17f, ltp = LabelCentreY + 0.17f, zl = -0.02f, rim = 0.02f;
+        Color32 rimCol = new Color32(Amber.r, Amber.g, Amber.b, 210);
+        Color32 plate = new Color32(Obsidian.r, Obsidian.g, Obsidian.b, 245);
+        Quad(v, c, tri, new Vector3(-lw - rim, lb - rim, zl), new Vector3(lw + rim, lb - rim, zl), new Vector3(lw + rim, ltp + rim, zl), new Vector3(-lw - rim, ltp + rim, zl), rimCol, rimCol);
+        Quad(v, c, tri, new Vector3(-lw, lb, zl - 0.004f), new Vector3(lw, lb, zl - 0.004f), new Vector3(lw, ltp, zl - 0.004f), new Vector3(-lw, ltp, zl - 0.004f), plate, plate);
+
         Mesh m = new Mesh();
-        m.name = "EscapeChevronMesh (runtime)";
+        m.name = "EscapeBoardMesh (runtime)";
         m.SetVertices(v);
         m.SetColors(c);
         m.SetTriangles(tri, 0);
@@ -672,32 +880,98 @@ public class SmokeMazeController : MonoBehaviour
         return m;
     }
 
-    static void AddQuad(List<Vector3> v, List<Color32> c, List<int> tri, Vector2 a, Vector2 b, Vector2 d, Vector2 e, Color32 col)
+    // Quad a-b-d-e (counter-clockwise outline); a and b take 'low', d and e take 'high'.
+    static void Quad(List<Vector3> v, List<Color32> c, List<int> tri, Vector3 a, Vector3 b, Vector3 d, Vector3 e, Color32 low, Color32 high)
     {
         int s = v.Count;
         v.Add(a); v.Add(b); v.Add(d); v.Add(e);
-        c.Add(col); c.Add(col); c.Add(col); c.Add(col);
+        c.Add(low); c.Add(low); c.Add(high); c.Add(high);
         tri.Add(s); tri.Add(s + 1); tri.Add(s + 2);
         tri.Add(s); tri.Add(s + 2); tri.Add(s + 3);
+    }
+
+    void BuildDistanceLabel()
+    {
+        GameObject lg = new GameObject("DistanceReadout", typeof(RectTransform));
+        lg.transform.SetParent(currentNode.transform, false);
+        lg.transform.localPosition = new Vector3(0f, LabelCentreY, -0.045f);
+        TextMeshPro tmp = lg.AddComponent<TextMeshPro>();
+        tmp.rectTransform.sizeDelta = new Vector2(0.84f, 0.28f);
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.enableAutoSizing = true;
+        tmp.fontSizeMin = 0.5f;
+        tmp.fontSizeMax = 3.2f;
+        tmp.color = TextLight;
+        tmp.text = string.Empty;
+
+        Material lm = GetLabelMaterial(tmp);
+        if (lm != null) tmp.fontSharedMaterial = lm;
+        MeshRenderer r = lg.GetComponent<MeshRenderer>();
+        if (r != null)
+        {
+            r.sortingOrder = 61;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+        }
+        distanceLabel = tmp;
+    }
+
+    // A private copy of the font material with depth test off, so the readout stays on its board.
+    Material GetLabelMaterial(TextMeshPro tmp)
+    {
+        if (labelMaterial != null) return labelMaterial;
+        Material src = tmp.fontSharedMaterial;
+        if (src == null) return null;
+        labelMaterial = new Material(src);
+        labelMaterial.name = "EscapeReadoutMat (runtime)";
+        labelMaterial.SetFloat("unity_GUIZTestMode", (float)UnityEngine.Rendering.CompareFunction.Always);
+        return labelMaterial;
     }
 
     void AnimateNode()
     {
         Transform nt = currentNode.transform;
         Vector3 toNode = nt.position - cam.transform.position;
-        if (toNode.sqrMagnitude > 0.001f) nt.rotation = Quaternion.LookRotation(toNode, Vector3.up);
-        nt.localScale = Vector3.one * nodeScale * (1f + 0.06f * Mathf.Sin(Time.time * 6f));
+        float dist = toNode.magnitude;
+        // Yaw only: the board stays upright like a real roadway sign, and its bevel / top edge
+        // show when it sits above or below eye level.
+        Vector3 flat = toNode;
+        flat.y = 0f;
+        if (flat.sqrMagnitude > 0.0004f) nt.rotation = Quaternion.LookRotation(flat, Vector3.up);
+        float now = Time.time;
+        nt.localScale = Vector3.one * (nodeScale * (1f + 0.035f * Mathf.Sin(now * 5f)));
 
-        // A light sweep climbs the chevrons, like a lamp catching reflective tape.
-        Color32 green = EscapeGreen;
+        // A light sweep climbs the chevrons, like a cap lamp catching retro-reflective tape.
         for (int i = 0; i < ChevronCount; i++)
         {
-            float wave = 0.5f + 0.5f * Mathf.Sin(Time.time * 5f - i * 1.2f);
-            Color32 col = Color32.Lerp(new Color32(20, 120, 62, 255), new Color32((byte)Mathf.Min(255, green.r + 120), 255, (byte)Mathf.Min(255, green.b + 90), 255), wave);
+            float wave = 0.5f + 0.5f * Mathf.Sin(now * 5f - i * 1.2f);
+            Color32 col = Color32.Lerp(ChevronDeep, ChevronHot, wave);
             int start = chevronFirstVertex + i * VertsPerChevron;
             for (int k = 0; k < VertsPerChevron; k++) nodeColors[start + k] = col;
         }
+        Color32 border = Color32.Lerp(Amber, AmberLight, 0.5f + 0.5f * Mathf.Sin(now * 2.4f));
+        for (int k = 0; k < BorderVerts; k++) nodeColors[borderFirstVertex + k] = border;
         currentMesh.colors32 = nodeColors;
+
+        UpdateDistanceLabel(dist);
+    }
+
+    // Rewritten only when the displayed tenth changes; strings come from a per-tenth cache.
+    void UpdateDistanceLabel(float dist)
+    {
+        if (distanceLabel == null) return;
+        int tenths = Mathf.Clamp(Mathf.RoundToInt(dist * 10f), 0, DistanceCache.Length - 1);
+        if (tenths == lastDistanceTenths) return;
+        lastDistanceTenths = tenths;
+        string s = DistanceCache[tenths];
+        if (s == null)
+        {
+            s = (tenths / 10f).ToString("0.0", CultureInfo.InvariantCulture) + " m";
+            DistanceCache[tenths] = s;
+        }
+        distanceLabel.text = s;
     }
 
     void UpdateNodeGuidance()
@@ -722,9 +996,9 @@ public class SmokeMazeController : MonoBehaviour
         lastGuidanceState = state;
 
         string where = "CHECKPOINT " + (nodesCleared + 1) + " / " + NodeYawOffsets.Length;
-        if (state == 0) SetGuidance("TAP THE GREEN CHEVRON  -  " + where, EscapeGreen);
-        else if (state == 1) SetGuidance("<<  TURN LEFT  -  " + where, SafetyYellow);
-        else SetGuidance("TURN RIGHT  >>  -  " + where, SafetyYellow);
+        if (state == 0) SetGuidance("TAP THE GREEN CHEVRON BOARD  -  " + where, Emerald);
+        else if (state == 1) SetGuidance("<<  TURN LEFT  -  " + where, Amber);
+        else SetGuidance("TURN RIGHT  >>  -  " + where, Amber);
     }
 
     void SetEdgeIndicators(int state, float alpha)
@@ -760,14 +1034,14 @@ public class SmokeMazeController : MonoBehaviour
         if (IsOverOtherUI(screenPos)) return false;
 
         nodesCleared++;
-        if (pips != null && nodesCleared - 1 < pips.Length) pips[nodesCleared - 1].color = EscapeGreen;
+        if (pips != null && nodesCleared - 1 < pips.Length) pips[nodesCleared - 1].color = Emerald;
         PlayCue(markClip, 1f);
-        Pulse(EscapeGreen, 0.35f);
+        Pulse(Emerald, 0.35f);
         Buzz(HapticKind.Confirm);
 
         if (nodesCleared < NodeYawOffsets.Length)
         {
-            SetGuidance("CHECKPOINT " + nodesCleared + " MARKED. FIND THE NEXT CHEVRON.", EscapeGreen);
+            SetGuidance("CHECKPOINT " + nodesCleared + " MARKED. FIND THE NEXT CHEVRON.", Emerald);
             guidanceHoldUntil = Time.time + 1.2f;
             SpawnNextNode();
         }
@@ -797,11 +1071,14 @@ public class SmokeMazeController : MonoBehaviour
 
     void DestroyCurrentNode()
     {
+        // The readout is a child of the board, so destroying the board releases it too.
         if (currentNode != null) Destroy(currentNode);
         if (currentMesh != null) Destroy(currentMesh);
         currentNode = null;
         currentMesh = null;
         nodeColors = null;
+        distanceLabel = null;
+        lastDistanceTenths = -1;
     }
 
     // =====================================================================================
@@ -814,31 +1091,109 @@ public class SmokeMazeController : MonoBehaviour
         canvas.renderMode = RenderMode.ScreenSpaceCamera;
         canvas.worldCamera = cam;
         canvas.planeDistance = Mathf.Max(cam.nearClipPlane + 0.1f, 0.25f);
-        canvas.sortingOrder = 50;      // below the chevron renderers (60)
+        canvas.sortingOrder = 50;      // below the board renderers (60)
         AddScaler(atmosphereRoot);
 
-        Texture2D nearTex = MakeSmokeTexture(11);
         Texture2D farTex = MakeSmokeTexture(47);
-        Texture2D vigTex = MakeTexture(128, TextureWrapMode.Clamp, (x, y) =>
+        Texture2D nearTex = MakeSmokeTexture(11);
+        Texture2D swirlTex = MakeSwirlTexture(83);
+        Texture2D glowTex = MakeTexture(128, TextureWrapMode.Clamp, (x, y) =>
+        {
+            float r = new Vector2((x + 0.5f) / 64f - 1f, (y + 0.5f) / 64f - 1f).magnitude;
+            float k = 1f - Mathf.SmoothStep(0f, 1f, r);
+            return new Color(1f, 1f, 1f, Mathf.Pow(Mathf.Clamp01(k), 1.8f));
+        });
+        vignetteTexture = MakeTexture(128, TextureWrapMode.Clamp, (x, y) =>
         {
             float r = new Vector2((x + 0.5f) / 64f - 1f, (y + 0.5f) / 64f - 1f).magnitude;
             return new Color(1f, 1f, 1f, Mathf.Pow(Mathf.SmoothStep(0.3f, 1.2f, r), 1.3f));
         });
 
-        // Back to front: solid graphite dust, slow far smoke, faster near smoke, breathing vignette.
+        // Back to front: obsidian dust base, four turbulent dust layers, cap-lamp hotspot and
+        // lit dust, beacon scatter, heartbeat vignette.
         RectTransform baseRT = NewRect("DustBase", atmosphereRoot.transform);
-        Stretch(baseRT, -60f);
+        Stretch(baseRT, -80f);
         smokeBase = baseRT.gameObject.AddComponent<Image>();
         smokeBase.raycastTarget = false;
-        smokeFar = AddRawLayer("SmokeFar", farTex);
-        smokeNear = AddRawLayer("SmokeNear", nearTex);
-        vignette = AddRawLayer("BreathingVignette", vigTex);
+        smokeBase.color = Color.clear;
+
+        layers = new SmokeLayer[4];
+        layers[0] = NewSmokeLayer("DustFar", farTex, new Vector2(-0.009f, -0.012f), new Vector2(1.6f, 1.7f),
+                                  0f, 4f, 0.05f, new Color(0.05f, 0.055f, 0.06f), 0.72f, 0.45f);
+        layers[1] = NewSmokeLayer("DustSwirl", swirlTex, new Vector2(0.006f, -0.015f), new Vector2(2.0f, 2.0f),
+                                  2.2f, 3f, 0.07f, new Color(0.07f, 0.07f, 0.075f), 0.55f, 0.8f);
+        layers[2] = NewSmokeLayer("DustMid", farTex, new Vector2(-0.014f, -0.022f), new Vector2(2.2f, 2.4f),
+                                  -1.1f, 6f, 0.09f, new Color(0.04f, 0.042f, 0.046f), 0.5f, 0.6f);
+        layers[3] = NewSmokeLayer("DustNear", nearTex, new Vector2(0.018f, -0.03f), new Vector2(2.8f, 2.9f),
+                                  0f, 5f, 0.12f, new Color(0.03f, 0.03f, 0.032f), 0.6f, 1f);
+
+        // Cap lamp: warm hotspot, and a soft-masked faster dust layer the lamp lights up.
+        lampGlowRT = NewRect("CapLampGlow", atmosphereRoot.transform);
+        Centre(lampGlowRT, new Vector2(1250f, 1450f));
+        lampGlow = lampGlowRT.gameObject.AddComponent<RawImage>();
+        lampGlow.texture = glowTex;
+        lampGlow.raycastTarget = false;
+        lampGlow.color = Color.clear;
+
+        lampBeamRT = NewRect("CapLampBeam", atmosphereRoot.transform);
+        Centre(lampBeamRT, new Vector2(1150f, 1150f));
+        RectMask2D beamMask = lampBeamRT.gameObject.AddComponent<RectMask2D>();
+        beamMask.softness = new Vector2Int(400, 400);
+        RectTransform lit = NewRect("LitDust", lampBeamRT);
+        Stretch(lit, 0f);
+        lampDust = lit.gameObject.AddComponent<RawImage>();
+        lampDust.texture = nearTex;
+        lampDust.raycastTarget = false;
+        lampDust.color = Color.clear;
+
+        // Emergency beacons off to either side, glimpsed only as light scattered in the dust.
+        strobeAmber = NewGlow("BeaconAmber", glowTex, new Vector2(0.16f, 0.78f), 1500f);
+        strobeRed = NewGlow("BeaconCrimson", glowTex, new Vector2(0.84f, 0.70f), 1500f);
+
+        RectTransform vrt = NewRect("HeartbeatVignette", atmosphereRoot.transform);
+        Stretch(vrt, -80f);
+        vignette = vrt.gameObject.AddComponent<RawImage>();
+        vignette.texture = vignetteTexture;
+        vignette.raycastTarget = false;
+        vignette.color = Color.clear;
+        vignetteRT = vrt;
     }
 
-    RawImage AddRawLayer(string name, Texture2D tex)
+    SmokeLayer NewSmokeLayer(string name, Texture2D tex, Vector2 drift, Vector2 tiling, float spin, float swing,
+                             float swingRate, Color tint, float alpha, float scatter)
     {
         RectTransform rt = NewRect(name, atmosphereRoot.transform);
-        Stretch(rt, -60f);
+        Centre(rt, new Vector2(LayerSpan, LayerSpan));
+        RawImage img = rt.gameObject.AddComponent<RawImage>();
+        img.texture = tex;
+        img.raycastTarget = false;
+        img.color = Color.clear;
+
+        SmokeLayer l = new SmokeLayer();
+        l.img = img;
+        l.rt = rt;
+        l.offset = new Vector2(UnityEngine.Random.value, UnityEngine.Random.value);
+        l.drift = drift;
+        l.tiling = tiling;
+        l.spin = spin;
+        l.angle = UnityEngine.Random.Range(0f, 360f);
+        l.swing = swing;
+        l.swingRate = swingRate;
+        l.phase = UnityEngine.Random.Range(0f, 6.2832f);
+        l.tint = tint;
+        l.alpha = alpha;
+        l.scatter = scatter;
+        return l;
+    }
+
+    RawImage NewGlow(string name, Texture2D tex, Vector2 anchor, float size)
+    {
+        RectTransform rt = NewRect(name, atmosphereRoot.transform);
+        rt.anchorMin = anchor;
+        rt.anchorMax = anchor;
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = Vector2.zero;
+        rt.sizeDelta = new Vector2(size, size);
         RawImage img = rt.gameObject.AddComponent<RawImage>();
         img.texture = tex;
         img.raycastTarget = false;
@@ -853,6 +1208,21 @@ public class SmokeMazeController : MonoBehaviour
         {
             float n = Fbm((float)x / size, (float)y / size, 4, 4, seed);
             return new Color(1f, 1f, 1f, Mathf.SmoothStep(0.32f, 0.72f, n));
+        });
+    }
+
+    // Domain-warped noise: curling, smeared plumes. Every term is periodic in u and v, so the
+    // texture still tiles without a seam.
+    Texture2D MakeSwirlTexture(int seed)
+    {
+        const int size = 128;
+        return MakeTexture(size, TextureWrapMode.Repeat, (x, y) =>
+        {
+            float u = (float)x / size, v = (float)y / size;
+            float wx = Fbm(u + 0.31f, v + 0.17f, 3, 3, seed + 5);
+            float wy = Fbm(u + 0.73f, v + 0.59f, 3, 3, seed + 9);
+            float n = Fbm(u + 0.45f * (wx - 0.5f), v + 0.45f * (wy - 0.5f), 4, 4, seed);
+            return new Color(1f, 1f, 1f, Mathf.SmoothStep(0.30f, 0.75f, n));
         });
     }
 
@@ -911,7 +1281,7 @@ public class SmokeMazeController : MonoBehaviour
     }
 
     // =====================================================================================
-    //  BUILD: TACTICAL HUD
+    //  BUILD: TACTICAL HUD (obsidian glass)
     // =====================================================================================
     void BuildHud()
     {
@@ -920,11 +1290,13 @@ public class SmokeMazeController : MonoBehaviour
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 99;      // the drill HUD (100) stays on top
         hudScaler = AddScaler(hudRoot);
+        circleSprite = MakeCircleSprite();
 
-        // Full-screen feedback flash (checkpoint marked / failure), never blocks taps.
-        RectTransform fl = NewRect("FeedbackFlash", hudRoot.transform);
+        // Feedback pulse (checkpoint marked / failure): a coloured rim glow, never blocks taps.
+        RectTransform fl = NewRect("FeedbackRim", hudRoot.transform);
         Stretch(fl, -40f);
-        flashImage = fl.gameObject.AddComponent<Image>();
+        flashImage = fl.gameObject.AddComponent<RawImage>();
+        flashImage.texture = vignetteTexture;
         flashImage.color = Color.clear;
         flashImage.raycastTarget = false;
 
@@ -932,7 +1304,7 @@ public class SmokeMazeController : MonoBehaviour
         Stretch(safeRoot, 0f);
 
         // A column in the free band beside / below the drill HUD rows. All of it is non-interactive:
-        // nothing here should catch a tap meant for a chevron.
+        // nothing here should catch a tap meant for a board.
         column = NewRect("TacticalColumn", safeRoot);
         hudGroup = column.gameObject.AddComponent<CanvasGroup>();
         hudGroup.alpha = 0f;
@@ -961,75 +1333,121 @@ public class SmokeMazeController : MonoBehaviour
     {
         RectTransform panel = NewPanel("AlertPanel", parent, 112f);
 
-        // Hazard tape along the top edge: recognised before any text is read.
-        Texture2D stripes = MakeTexture(32, TextureWrapMode.Repeat, (x, y) =>
-            ((x + y) / 16) % 2 == 0 ? new Color(1f, 1f, 1f, 1f) : new Color(1f, 1f, 1f, 0f));
-        RectTransform tape = NewRect("HazardTape", panel);
-        tape.anchorMin = new Vector2(0f, 1f);
-        tape.anchorMax = new Vector2(1f, 1f);
-        tape.pivot = new Vector2(0.5f, 1f);
-        tape.anchoredPosition = Vector2.zero;
-        tape.sizeDelta = new Vector2(0f, 16f);
-        RawImage tapeImg = tape.gameObject.AddComponent<RawImage>();
-        tapeImg.texture = stripes;
-        tapeImg.color = SafetyYellow;
-        tapeImg.uvRect = new Rect(0f, 0f, 32f, 0.5f);
-        tapeImg.raycastTarget = false;
-
         RectTransform bar = NewRect("AlertBar", panel);
         bar.anchorMin = Vector2.zero;
         bar.anchorMax = new Vector2(0f, 1f);
         bar.pivot = new Vector2(0f, 0.5f);
-        bar.offsetMin = new Vector2(0f, 0f);
-        bar.offsetMax = new Vector2(14f, -16f);
+        bar.offsetMin = new Vector2(0f, 14f);
+        bar.offsetMax = new Vector2(6f, -14f);
         alertBar = bar.gameObject.AddComponent<Image>();
         alertBar.color = HazardRed;
         alertBar.raycastTarget = false;
 
-        TextMeshProUGUI header = AddText("AlertHeader", panel, alertHeader, 40f, SafetyYellow, TextAlignmentOptions.Left, FontStyles.Bold);
+        TextMeshProUGUI header = AddText("AlertHeader", panel, alertHeader, 38f, AmberLight, TextAlignmentOptions.Left, FontStyles.Bold);
         RectTransform hrt = header.rectTransform;
-        Stretch(hrt, 0f);
-        hrt.offsetMin = new Vector2(34f, 4f);
-        hrt.offsetMax = new Vector2(-16f, -18f);
+        hrt.anchorMin = new Vector2(0f, 0.42f);
+        hrt.anchorMax = Vector2.one;
+        hrt.pivot = new Vector2(0.5f, 0.5f);
+        hrt.offsetMin = new Vector2(28f, 0f);
+        hrt.offsetMax = new Vector2(-176f, -10f);
         header.enableAutoSizing = true;
-        header.fontSizeMin = 28f;
-        header.fontSizeMax = 40f;
+        header.fontSizeMin = 24f;
+        header.fontSizeMax = 38f;
+
+        TextMeshProUGUI sub = AddText("AlertSub", panel, "SCENARIO 01  /  DON SELF-RESCUER  /  FOLLOW THE REFLECTIVE BOARDS", 20f, TextMuted, TextAlignmentOptions.Left, FontStyles.Normal);
+        RectTransform srt = sub.rectTransform;
+        srt.anchorMin = Vector2.zero;
+        srt.anchorMax = new Vector2(1f, 0.42f);
+        srt.pivot = new Vector2(0.5f, 0.5f);
+        srt.offsetMin = new Vector2(28f, 10f);
+        srt.offsetMax = new Vector2(-176f, 0f);
+        sub.enableAutoSizing = true;
+        sub.fontSizeMin = 14f;
+        sub.fontSizeMax = 20f;
+        sub.characterSpacing = 2f;
+
+        // Heart-rate chip: the same beat clock that drives the vignette and the thump.
+        RectTransform chip = NewRect("HeartRate", panel);
+        chip.anchorMin = new Vector2(1f, 0.5f);
+        chip.anchorMax = new Vector2(1f, 0.5f);
+        chip.pivot = new Vector2(1f, 0.5f);
+        chip.anchoredPosition = new Vector2(-16f, 0f);
+        chip.sizeDelta = new Vector2(150f, 64f);
+        Image chipImg = chip.gameObject.AddComponent<Image>();
+        chipImg.color = new Color(1f, 1f, 1f, 0.05f);
+        chipImg.raycastTarget = false;
+        Outline chipRim = chip.gameObject.AddComponent<Outline>();
+        chipRim.effectColor = RimLight;
+        chipRim.effectDistance = new Vector2(1.5f, -1.5f);
+        chipRim.useGraphicAlpha = false;
+
+        RectTransform dot = NewRect("HeartDot", chip);
+        dot.anchorMin = new Vector2(0f, 0.5f);
+        dot.anchorMax = new Vector2(0f, 0.5f);
+        dot.pivot = new Vector2(0.5f, 0.5f);
+        dot.anchoredPosition = new Vector2(24f, 0f);
+        dot.sizeDelta = new Vector2(18f, 18f);
+        heartDot = dot.gameObject.AddComponent<Image>();
+        heartDot.sprite = circleSprite;
+        heartDot.color = HazardRed;
+        heartDot.raycastTarget = false;
+
+        heartText = AddText("HeartValue", chip, "60 BPM", 26f, TextLight, TextAlignmentOptions.Right, FontStyles.Bold);
+        Stretch(heartText.rectTransform, 0f);
+        heartText.rectTransform.offsetMin = new Vector2(40f, 0f);
+        heartText.rectTransform.offsetMax = new Vector2(-12f, 0f);
+        heartText.textWrappingMode = TextWrappingModes.NoWrap;
     }
 
     void BuildGaugePanel(RectTransform parent)
     {
         RectTransform panel = NewPanel("AirGaugePanel", parent, 106f);
 
-        TextMeshProUGUI label = AddText("GaugeLabel", panel, "SELF-RESCUER RESERVE  -  DUST EXPOSURE", 25f, TextMuted, TextAlignmentOptions.Left, FontStyles.Bold);
-        PlaceTopBand(label.rectTransform, 22f, -190f);
-        label.enableAutoSizing = true;
-        label.fontSizeMin = 19f;
-        label.fontSizeMax = 25f;
+        RectTransform accent = NewRect("TelemetryAccent", panel);
+        accent.anchorMin = Vector2.zero;
+        accent.anchorMax = new Vector2(0f, 1f);
+        accent.pivot = new Vector2(0f, 0.5f);
+        accent.offsetMin = new Vector2(0f, 14f);
+        accent.offsetMax = new Vector2(6f, -14f);
+        Image accentImg = accent.gameObject.AddComponent<Image>();
+        accentImg.color = Cyan;
+        accentImg.raycastTarget = false;
 
-        gaugeValue = AddText("GaugeValue", panel, "", 36f, TelemetryCyan, TextAlignmentOptions.Right, FontStyles.Bold);
+        TextMeshProUGUI label = AddText("GaugeLabel", panel, "SELF-RESCUER AIR RESERVE", 24f, TextMuted, TextAlignmentOptions.Left, FontStyles.Bold);
+        PlaceTopBand(label.rectTransform, 28f, -200f);
+        label.enableAutoSizing = true;
+        label.fontSizeMin = 18f;
+        label.fontSizeMax = 24f;
+        label.characterSpacing = 4f;
+
+        gaugeValue = AddText("GaugeValue", panel, "", 38f, CyanLight, TextAlignmentOptions.Right, FontStyles.Bold);
         RectTransform vrt = gaugeValue.rectTransform;
         vrt.anchorMin = new Vector2(1f, 1f);
         vrt.anchorMax = new Vector2(1f, 1f);
         vrt.pivot = new Vector2(1f, 1f);
-        vrt.anchoredPosition = new Vector2(-22f, -8f);
-        vrt.sizeDelta = new Vector2(180f, 48f);
+        vrt.anchoredPosition = new Vector2(-22f, -6f);
+        vrt.sizeDelta = new Vector2(190f, 50f);
 
         RectTransform track = NewRect("GaugeTrack", panel);
         track.anchorMin = Vector2.zero;
         track.anchorMax = new Vector2(1f, 0f);
         track.pivot = new Vector2(0.5f, 0f);
-        track.anchoredPosition = new Vector2(0f, 14f);
-        track.sizeDelta = new Vector2(-44f, 28f);
+        track.anchoredPosition = new Vector2(3f, 16f);
+        track.sizeDelta = new Vector2(-50f, 22f);
         Image trackImg = track.gameObject.AddComponent<Image>();
-        trackImg.color = new Color(1f, 1f, 1f, 0.08f);
+        trackImg.color = new Color(1f, 1f, 1f, 0.07f);
         trackImg.raycastTarget = false;
+        Outline trackRim = track.gameObject.AddComponent<Outline>();
+        trackRim.effectColor = RimLight;
+        trackRim.effectDistance = new Vector2(1.5f, -1.5f);
+        trackRim.useGraphicAlpha = false;
 
         gaugeFill = NewRect("GaugeFill", track);
         Stretch(gaugeFill, 0f);
         gaugeFillImage = gaugeFill.gameObject.AddComponent<Image>();
         gaugeFillImage.raycastTarget = false;
 
-        // Segment ticks make it read as a physical instrument, and easier to judge at a glance.
+        // Segment ticks make it read as an instrument, and easier to judge at a glance.
         for (int i = 1; i < 10; i++)
         {
             RectTransform tick = NewRect("Tick", track);
@@ -1037,9 +1455,9 @@ public class SmokeMazeController : MonoBehaviour
             tick.anchorMax = new Vector2(i / 10f, 1f);
             tick.pivot = new Vector2(0.5f, 0.5f);
             tick.anchoredPosition = Vector2.zero;
-            tick.sizeDelta = new Vector2(4f, 0f);
+            tick.sizeDelta = new Vector2(3f, 0f);
             Image ti = tick.gameObject.AddComponent<Image>();
-            ti.color = Graphite;
+            ti.color = Obsidian;
             ti.raycastTarget = false;
         }
     }
@@ -1048,10 +1466,10 @@ public class SmokeMazeController : MonoBehaviour
     {
         RectTransform panel = NewPanel("GuidancePanel", parent, 96f);
 
-        guidanceText = AddText("Guidance", panel, "", 30f, SafetyYellow, TextAlignmentOptions.Left, FontStyles.Bold);
+        guidanceText = AddText("Guidance", panel, "", 30f, AmberLight, TextAlignmentOptions.Left, FontStyles.Bold);
         RectTransform grt = guidanceText.rectTransform;
         Stretch(grt, 0f);
-        grt.offsetMin = new Vector2(22f, 4f);
+        grt.offsetMin = new Vector2(24f, 4f);
         grt.offsetMax = new Vector2(-170f, -4f);
         guidanceText.enableAutoSizing = true;
         guidanceText.fontSizeMin = 22f;
@@ -1061,10 +1479,10 @@ public class SmokeMazeController : MonoBehaviour
         row.anchorMin = new Vector2(1f, 0.5f);
         row.anchorMax = new Vector2(1f, 0.5f);
         row.pivot = new Vector2(1f, 0.5f);
-        row.anchoredPosition = new Vector2(-20f, 0f);
-        row.sizeDelta = new Vector2(132f, 18f);
+        row.anchoredPosition = new Vector2(-22f, 0f);
+        row.sizeDelta = new Vector2(126f, 26f);
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hlg.spacing = 6f;
+        hlg.spacing = 14f;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
         hlg.childForceExpandWidth = true;
@@ -1075,12 +1493,14 @@ public class SmokeMazeController : MonoBehaviour
         {
             RectTransform pip = NewRect("Pip" + i, row);
             pips[i] = pip.gameObject.AddComponent<Image>();
+            pips[i].sprite = circleSprite;
+            pips[i].preserveAspect = true;
             pips[i].color = new Color(1f, 1f, 1f, 0.16f);
             pips[i].raycastTarget = false;
         }
     }
 
-    // Glowing green chevron tabs on the screen edges: point the way back to the active marker.
+    // Glass tabs on the screen edges with an emerald rail: point the way back to the board.
     void BuildEdgeIndicators()
     {
         edgeLeft = BuildEdge("EdgeLeft", true);
@@ -1095,26 +1515,34 @@ public class SmokeMazeController : MonoBehaviour
         rt.anchorMax = a;
         rt.pivot = a;
         rt.anchoredPosition = new Vector2(left ? 8f : -8f, 0f);
-        rt.sizeDelta = new Vector2(96f, 300f);
+        rt.sizeDelta = new Vector2(112f, 320f);
         CanvasGroup g = rt.gameObject.AddComponent<CanvasGroup>();
         g.alpha = 0f;
         g.interactable = false;
         g.blocksRaycasts = false;
 
-        RectTransform bar = NewRect("Bar", rt);
+        Image bg = rt.gameObject.AddComponent<Image>();
+        bg.color = Glass;
+        bg.raycastTarget = false;
+        Outline rim = rt.gameObject.AddComponent<Outline>();
+        rim.effectColor = RimLight;
+        rim.effectDistance = new Vector2(1.5f, -1.5f);
+        rim.useGraphicAlpha = false;
+
+        RectTransform bar = NewRect("Rail", rt);
         bar.anchorMin = left ? new Vector2(0f, 0f) : new Vector2(1f, 0f);
         bar.anchorMax = left ? new Vector2(0f, 1f) : new Vector2(1f, 1f);
         bar.pivot = left ? new Vector2(0f, 0.5f) : new Vector2(1f, 0.5f);
         bar.anchoredPosition = Vector2.zero;
-        bar.sizeDelta = new Vector2(10f, 0f);
+        bar.sizeDelta = new Vector2(6f, -24f);
         Image bi = bar.gameObject.AddComponent<Image>();
-        bi.color = EscapeGreen;
+        bi.color = Emerald;
         bi.raycastTarget = false;
 
-        TextMeshProUGUI arrow = AddText("Arrow", rt, left ? "<\n<\n<" : ">\n>\n>", 64f, EscapeGreen, TextAlignmentOptions.Center, FontStyles.Bold);
+        TextMeshProUGUI arrow = AddText("Arrow", rt, left ? "<\n<\n<" : ">\n>\n>", 64f, Emerald, TextAlignmentOptions.Center, FontStyles.Bold);
         Stretch(arrow.rectTransform, 0f);
-        arrow.rectTransform.offsetMin = new Vector2(left ? 14f : 0f, 0f);
-        arrow.rectTransform.offsetMax = new Vector2(left ? 0f : -14f, 0f);
+        arrow.rectTransform.offsetMin = new Vector2(left ? 10f : 0f, 0f);
+        arrow.rectTransform.offsetMax = new Vector2(left ? 0f : -10f, 0f);
         arrow.lineSpacing = -30f;
         return g;
     }
@@ -1146,6 +1574,16 @@ public class SmokeMazeController : MonoBehaviour
         rt.offsetMax = new Vector2(-inset, -inset);
     }
 
+    static void Centre(RectTransform rt, Vector2 size)
+    {
+        Vector2 mid = new Vector2(0.5f, 0.5f);
+        rt.anchorMin = mid;
+        rt.anchorMax = mid;
+        rt.pivot = mid;
+        rt.anchoredPosition = Vector2.zero;
+        rt.sizeDelta = size;
+    }
+
     static void PlaceTopBand(RectTransform rt, float left, float right)
     {
         rt.anchorMin = new Vector2(0f, 1f);
@@ -1155,18 +1593,28 @@ public class SmokeMazeController : MonoBehaviour
         rt.offsetMax = new Vector2(right, -12f);
     }
 
-    // Matte graphite plate with a machined-steel bevel outline.
+    // Frosted obsidian glass with a 1.5 px light rim and a faint top-edge specular line.
     static RectTransform NewPanel(string name, Transform parent, float height)
     {
         RectTransform rt = NewRect(name, parent);
         Image img = rt.gameObject.AddComponent<Image>();
-        Color32 g = Graphite;
-        img.color = new Color32(g.r, g.g, g.b, 240);
+        img.color = Glass;
         img.raycastTarget = false;
-        Outline bevel = rt.gameObject.AddComponent<Outline>();
-        bevel.effectColor = Bevel;
-        bevel.effectDistance = new Vector2(2f, -2f);
-        bevel.useGraphicAlpha = false;
+        Outline rim = rt.gameObject.AddComponent<Outline>();
+        rim.effectColor = RimLight;
+        rim.effectDistance = new Vector2(1.5f, -1.5f);
+        rim.useGraphicAlpha = false;
+
+        RectTransform spec = NewRect("Specular", rt);
+        spec.anchorMin = new Vector2(0f, 1f);
+        spec.anchorMax = new Vector2(1f, 1f);
+        spec.pivot = new Vector2(0.5f, 1f);
+        spec.offsetMin = new Vector2(14f, -1.5f);
+        spec.offsetMax = new Vector2(-14f, 0f);
+        Image si = spec.gameObject.AddComponent<Image>();
+        si.color = new Color(1f, 1f, 1f, 0.22f);
+        si.raycastTarget = false;
+
         LayoutElement le = rt.gameObject.AddComponent<LayoutElement>();
         le.minHeight = height;
         le.preferredHeight = height;
@@ -1185,6 +1633,20 @@ public class SmokeMazeController : MonoBehaviour
         t.raycastTarget = false;
         t.textWrappingMode = TextWrappingModes.Normal;
         return t;
+    }
+
+    // Anti-aliased disc for the heart dot and checkpoint pips (texture tracked, sprite in Cleanup).
+    Sprite MakeCircleSprite()
+    {
+        const int size = 64;
+        Texture2D t = MakeTexture(size, TextureWrapMode.Clamp, (x, y) =>
+        {
+            float r = new Vector2(x + 0.5f - size * 0.5f, y + 0.5f - size * 0.5f).magnitude;
+            return new Color(1f, 1f, 1f, Mathf.Clamp01(size * 0.5f - 1.5f - r));
+        });
+        Sprite s = Sprite.Create(t, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
+        s.name = "SmokeMazeDot (runtime)";
+        return s;
     }
 
     // =====================================================================================
@@ -1215,6 +1677,18 @@ public class SmokeMazeController : MonoBehaviour
             float hz = Mathf.Lerp(220f, 110f, t / 0.9f);
             return Mathf.Sign(Mathf.Sin(2f * Mathf.PI * hz * t)) * 0.22f * Mathf.Exp(-t * 2.5f);
         });
+        // Heartbeat: soft low "lub" then a quieter "dub", HeartDubOffset apart (matches the vignette).
+        heartClip = Synth("SmokeMazeHeart", rate, 0.42f, t =>
+            Thump(t, 0f, 58f, 0.6f) + Thump(t, HeartDubOffset, 50f, 0.42f));
+    }
+
+    static float Thump(float t, float start, float hz, float gain)
+    {
+        float x = t - start;
+        if (x < 0f) return 0f;
+        // Slight pitch drop and a 2.5 ms attack keep it a soft thud rather than a click.
+        float f = hz * (1f + 0.5f * Mathf.Exp(-x * 30f));
+        return Mathf.Sin(2f * Mathf.PI * f * x) * gain * Mathf.Exp(-x * 16f) * Mathf.Min(1f, x * 400f);
     }
 
     AudioClip Synth(string name, int rate, float seconds, Func<float, float> f)
@@ -1289,8 +1763,8 @@ public class SmokeMazeController : MonoBehaviour
     // =====================================================================================
     //  CLEANUP
     // =====================================================================================
-    // Runtime textures, meshes, materials and clips are not freed by destroying their users,
-    // so each is released explicitly here. Safe to call repeatedly.
+    // Runtime textures, sprites, meshes, materials and clips are not freed by destroying their
+    // users, so each is released explicitly here. Safe to call repeatedly.
     void Cleanup()
     {
         DestroyCurrentNode();
@@ -1303,6 +1777,8 @@ public class SmokeMazeController : MonoBehaviour
         hudScaler = null;
         hudGroup = null;
         alertBar = null;
+        heartDot = null;
+        heartText = null;
         flashImage = null;
         gaugeValue = null;
         guidanceText = null;
@@ -1311,16 +1787,27 @@ public class SmokeMazeController : MonoBehaviour
         edgeLeft = null;
         edgeRight = null;
         pips = null;
+        layers = null;
         smokeBase = null;
-        smokeFar = null;
-        smokeNear = null;
+        lampGlow = null;
+        lampDust = null;
+        strobeAmber = null;
+        strobeRed = null;
         vignette = null;
+        lampGlowRT = null;
+        lampBeamRT = null;
+        vignetteRT = null;
+        vignetteTexture = null;
 
+        if (circleSprite != null) Destroy(circleSprite);
+        circleSprite = null;
         foreach (Texture2D t in generatedTextures) if (t != null) Destroy(t);
         generatedTextures.Clear();
 
         if (chevronMaterial != null) Destroy(chevronMaterial);
         chevronMaterial = null;
+        if (labelMaterial != null) Destroy(labelMaterial);
+        labelMaterial = null;
 
         if (audioSource != null)
         {
@@ -1333,5 +1820,6 @@ public class SmokeMazeController : MonoBehaviour
         markClip = null;
         clearClip = null;
         failClip = null;
+        heartClip = null;
     }
 }

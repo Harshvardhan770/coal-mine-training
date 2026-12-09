@@ -1,48 +1,52 @@
 // =====================================================================
-//  MainMenuController.cs  -  CoalMineVR Mine Dispatch Console (v4)
+//  MainMenuController.cs  -  CoalMineVR home screen (v6)
+//  "Obsidian Glass & Precision Telemetry"
 //  VIT Pune | CSE (AI & ML) | Guide: Prof. Kalyani Ghuge
 //
 //  Engine : Unity 6 (6000.5.x) + URP 17.5 | Android 10+ (API 29+), IL2CPP, ARM64
 //
 //  Drop-in replacement. Put it on the "MenuController" object in the
-//  MainMenu scene. The whole UI is built in code, so no scene wiring is
-//  needed. Public entry points are kept: OnStartARMode(),
-//  OnVRModeClicked(), OnCloseVRPopup().
+//  MainMenu scene. The whole UI is built in code (uGUI + TextMeshPro), so
+//  no scene wiring and no image assets are needed. Public entry points are
+//  kept: OnStartARMode(), OnVRModeClicked(), OnCloseVRPopup(), ShowToast().
 //
-//  v4 CHANGES
-//   - Deterministic popups: every modal (VR scenario picker, deployment
-//     mode, server config) owns its own coroutine handle and open/closing
-//     state (ModalState). OnCloseVRPopup() closes both VR dialogs without
-//     one animation cancelling the other, so no dialog can stay stuck open.
-//   - Trainee / Operator ID: an editable TMP_InputField in the console's
-//     operator bar, pre-filled from PlayerPrefs "CMVR_TraineeId"
-//     (default "EMP-1042") and written back on every edit. AR mode,
-//     Scenario 01, Scenario 02 and BackendSync all read the same key.
-//   - SERVER CONFIG: a utility button in the header opens a modal where a
-//     trainer can view / edit / reset the backend API URL
-//     (PlayerPrefs "CMVR_BackendUrl", default http://127.0.0.1:3000)
-//     on the device, no APK rebuild needed.
-//   - VR Disaster Drills card now describes BOTH live drills: Scenario 01
-//     (roof fall, toxic gas & blackout smoke maze) and Scenario 02
-//     (controlled blasting & misfire protocol).
-//   - Shared "Mine Dispatch & Underground Telemetry" design language:
-//     matte graphite chassis (#0D0F12), machined bevel (#2A313D), safety
-//     amber (#FCC721), hazard crimson (#EB4D4B), emergency green (#2ED573)
-//     and telemetry cyan (#38BDF8). 110-unit (48 dp) minimum touch targets,
-//     0.96x press-down spring on every button, safe-area aware layout.
-//   - Every runtime Texture2D AND Sprite is destroyed in OnDestroy().
+//  v6 LOOK
+//   - Obsidian gradient backdrop (#06090E -> #0B111A) with a soft vignette,
+//     faint amber / cyan volumetric glows, slowly drifting radar contour
+//     lines and two parallax layers of floating dust motes (RawImage UV
+//     drift on procedural, tileable textures; own sub-canvas so the drift
+//     never re-batches the interactive UI).
+//   - Frosted glass cards (#0E1520 @ ~80 %) with a 1.5 px rim
+//     (white @ 14 %), a brighter top-edge specular gradient and layered
+//     soft drop-shadow backplates (SDF sprites). No rivets, no hazard
+//     stripes.
+//   - Palette: amber #F59E0B -> #FBBF24 (AR), cyan #0EA5E9 -> #38BDF8 (VR),
+//     emerald #10B981 (live / ready status).
+//   - Header COALMINE VR + subtitle + institution, then a telemetry pill
+//     bar: editable Trainee ID pill (pencil icon, amber focus rim), live
+//     status pill (pulsing emerald LED + HH:mm clock, refreshed once a
+//     second) and a compact SERVER button.
+//   - Two hero module cards with procedural SDF icon badges, category
+//     pill, title, 2-line summary, tag pills and a full-width gradient CTA
+//     (0.96x press spring + moving sheen).
+//   - Floating telemetry dock: 6 AR MODULES | 2 VR SCENARIOS |
+//     DGMS COMPLIANT | v1.0.0.
+//   - Glass dialogs with fade + scale spring (each its own coroutine).
 //
-//  UNCHANGED ARCHITECTURE
-//   - Anchor/layout based; follows Screen.safeArea (punch-hole, gesture bar)
-//   - Background photo (assign in Inspector, or it reuses the sprite
-//     already in the scene), with a dark readability shade
-//   - VR scenario picker; scenes missing from Build Profiles are shown as
-//     unavailable instead of silently loading the wrong one
-//   - Deployment mode dialog for Scenario 01: "START WITHOUT MARKER" or
-//     "START WITH AR MARKER", handed over with PlayerPrefs "CMVR_UseMarker"
-//   - Fade + async scene loading, double-tap protection
-//   - Android back key: closes the top modal, otherwise "press again to exit"
-//   - Works with the new Input System and the legacy one
+//  KEPT BEHAVIOUR
+//   - Per-dialog ModalState (own coroutine + isOpen), so closing one
+//     dialog never cancels another.
+//   - Trainee ID: PlayerPrefs "CMVR_TraineeId" (default EMP-1042),
+//     sanitised to A-Z 0-9 - _ . (max 16), saved on every edit and
+//     committed before any scene load.
+//   - SERVER CONFIG: PlayerPrefs "CMVR_BackendUrl"
+//     (default http://127.0.0.1:3000), SAVE / RESET DEFAULT / CLOSE.
+//   - Scenario 01 deployment: standard joystick / gyro or AR floor marker,
+//     handed over with PlayerPrefs "CMVR_UseMarker".
+//   - Scenario 02: controlled blasting scene.
+//   - BackendSync values pushed by reflection (no compile dependency).
+//   - Safe area, forced portrait, old canvases hidden, Android back key.
+//   - Every runtime Texture2D and Sprite is destroyed in OnDestroy().
 //
 //  All on-screen text is plain ASCII so it renders in the default TMP font.
 // =====================================================================
@@ -61,14 +65,16 @@ public class MainMenuController : MonoBehaviour
     public string vrSceneName = "VRMode";
     public string blastingSceneName = "BlastingMode";
 
-    [Header("Dispatch console identity (no personal names)")]
-    public string consoleTitle = "MINE DISPATCH CONSOLE";
-    public string consoleSubtitle = "AR / VR SAFETY TRAINING & ASSESSMENT";
-    public string institution = "VIT PUNE  |  CSE (AI & ML)";
-    [Tooltip("Default Trainee / Operator ID. The live value is edited in the console and stored in PlayerPrefs CMVR_TraineeId.")]
+    [Header("Console identity (no personal names)")]
+    [Tooltip("Display title. Scenes that still carry the old default \"MINE DISPATCH CONSOLE\" show the new title.")]
+    public string consoleTitle = "COALMINE VR";
+    public string consoleSubtitle = "UNDERGROUND SAFETY & EMERGENCY SIMULATOR";
+    public string institution = "VIT PUNE  -  CSE AI&ML";
+    [Tooltip("Default Trainee / Operator ID. The live value is edited in the Trainee ID pill and stored in PlayerPrefs CMVR_TraineeId.")]
     public string operatorId = "EMP-1042";
-    [Tooltip("Shown on the status badge: ONLINE / STANDBY / LOCAL.")]
+    [Tooltip("Status word in the telemetry pill, shown as '<status> - ATLAS SYNC' while the device has a network.")]
     public string systemStatus = "ONLINE";
+    [Tooltip("Station name shown in the SERVER CONFIG dialog.")]
     public string stationName = "SURFACE CONTROL ROOM";
 
     [Header("Backend")]
@@ -78,48 +84,60 @@ public class MainMenuController : MonoBehaviour
     [Header("Look")]
     [Tooltip("Optional background photo (e.g. MainMenuMineBackground). If empty, the script reuses a sprite named *Background* found in the scene.")]
     public Texture2D backgroundTexture;
+    [Tooltip("Opacity of the obsidian gradient drawn over the background photo (only used when a photo is present).")]
     [Range(0f, 0.95f)] public float backgroundShade = 0.74f;
-    [Tooltip("Strength of the procedural brushed-metal grain on every plate.")]
+    [Tooltip("Strength of the frosted-glass grain on cards and dialogs (formerly the brushed-metal grain).")]
     [Range(0f, 0.35f)] public float metalStrength = 0.15f;
-    [Tooltip("Faint blueprint grid behind the console (monitoring-dashboard feel).")]
+    [Tooltip("Slow-drifting radar contour lines behind the cards (formerly the blueprint grid).")]
     public bool showBlueprintGrid = true;
     public bool hideOtherCanvases = true;
     public bool forcePortrait = true;
 
     // =================================================================
-    //  TYPE SCALE  (canvas reference 1080 x 1920 portrait)
+    //  TYPE SCALE + LAYOUT  (canvas reference 1080 x 1920 portrait)
     // =================================================================
-    const float FsDisplay = 48f;   // console title
-    const float FsH1      = 34f;   // modal titles / section heads
-    const float FsTitle   = 32f;   // module card titles
-    const float FsStat    = 34f;   // statistic chip values
-    const float FsH2      = 26f;   // scenario / mode row titles
-    const float FsButton  = 27f;   // button labels
-    const float FsBody    = 24f;   // body copy, bullets
-    const float FsLabel   = 21f;   // supporting labels
-    const float FsMicro   = 18f;   // tags, footer, chip captions
+    const float FsDisplay = 66f;   // COALMINE VR
+    const float FsH1      = 36f;   // dialog titles
+    const float FsTitle   = 40f;   // hero card titles
+    const float FsH2      = 27f;   // option rows, dock values
+    const float FsButton  = 28f;   // CTA labels
+    const float FsBody    = 23f;   // summaries, URL field
+    const float FsSub     = 22f;   // header subtitle
+    const float FsLabel   = 20f;   // descriptions, toast
+    const float FsMicro   = 17f;   // category pills, section head
+    const float FsNano    = 15f;   // tags, captions
 
-    // Minimum touch target (48 dp ~ 110 units on the 1080-wide reference canvas).
-    const float TouchMin = 110f;
+    const float TouchMin      = 110f;   // 48 dp minimum touch target
+    const float CtaHeight     = 116f;
+    const float Margin        = 36f;
+    const float HeaderTop     = 30f;
+    const float BarTop        = 196f;
+    const float ContentTop    = 336f;
+    const float DockBottom    = 22f;
+    const float DockHeight    = 100f;
+    const float ContentBottom = 148f;
+    const float RowHeight     = 372f;
+    const float RimWidth      = 1.5f;
+    const string AppVersionLabel = "v1.0.0";
 
-    // ---------- unified palette: Mine Dispatch & Underground Telemetry ----------
-    static readonly Color ColBg        = new Color(0.035f, 0.040f, 0.047f, 1f);
-    static readonly Color ColPlate     = new Color(0.051f, 0.059f, 0.071f, 0.94f);  // #0D0F12 @ 94 %
-    static readonly Color ColPlateDeep = new Color(0.051f, 0.059f, 0.071f, 0.96f);  // #0D0F12 @ 96 %
-    static readonly Color ColPlate2    = new Color(0.098f, 0.114f, 0.137f, 1f);
-    static readonly Color ColEdge      = new Color(0.165f, 0.192f, 0.239f, 1f);     // #2A313D machined bevel
-    static readonly Color ColEdgeHi    = new Color(1f, 1f, 1f, 0.16f);
-    static readonly Color ColYellow    = new Color(0.988f, 0.780f, 0.129f, 1f);     // #FCC721 safety amber
-    static readonly Color ColYellowDim = new Color(0.62f, 0.47f, 0.07f, 1f);
-    static readonly Color ColCyan      = new Color(0.220f, 0.741f, 0.973f, 1f);     // #38BDF8 telemetry
-    static readonly Color ColCyanDim   = new Color(0.075f, 0.36f, 0.52f, 1f);
-    static readonly Color ColText      = new Color(0.90f, 0.93f, 0.96f, 1f);
-    static readonly Color ColMuted     = new Color(0.58f, 0.63f, 0.70f, 1f);
-    static readonly Color ColGreen     = new Color(0.180f, 0.835f, 0.451f, 1f);     // #2ED573 verified / escape
-    static readonly Color ColGreenDim  = new Color(0.10f, 0.48f, 0.27f, 1f);
-    static readonly Color ColRed       = new Color(0.922f, 0.302f, 0.294f, 1f);     // #EB4D4B hazard crimson
-    static readonly Color ColRedDim    = new Color(0.42f, 0.13f, 0.13f, 1f);
-    static readonly Color ColInput     = new Color(0.03f, 0.035f, 0.043f, 0.98f);
+    // ---------- palette: Obsidian Glass & Precision Telemetry ----------
+    static readonly Color ColObsidian  = new Color(0.024f, 0.035f, 0.055f, 1f);    // #06090E
+    static readonly Color ColGlass     = new Color(0.055f, 0.082f, 0.125f, 0.80f); // #0E1520 @ 80 %
+    static readonly Color ColGlassHi   = new Color(0.075f, 0.106f, 0.153f, 0.90f); // raised glass rows
+    static readonly Color ColGlassDeep = new Color(0.043f, 0.067f, 0.102f, 0.95f); // dialogs (#0B111A)
+    static readonly Color ColRim       = new Color(1f, 1f, 1f, 0.14f);
+    static readonly Color ColRimInput  = new Color(1f, 1f, 1f, 0.16f);
+    static readonly Color ColAmber     = new Color(0.961f, 0.620f, 0.043f, 1f);    // #F59E0B
+    static readonly Color ColAmberHi   = new Color(0.984f, 0.749f, 0.141f, 1f);    // #FBBF24
+    static readonly Color ColCyan      = new Color(0.055f, 0.647f, 0.914f, 1f);    // #0EA5E9
+    static readonly Color ColCyanHi    = new Color(0.220f, 0.741f, 0.973f, 1f);    // #38BDF8
+    static readonly Color ColEmerald   = new Color(0.063f, 0.725f, 0.506f, 1f);    // #10B981
+    static readonly Color ColEmeraldHi = new Color(0.204f, 0.827f, 0.600f, 1f);    // #34D399
+    static readonly Color ColCrimson   = new Color(0.957f, 0.247f, 0.369f, 1f);    // #F43F5E
+    static readonly Color ColText      = new Color(0.902f, 0.929f, 0.961f, 1f);    // #E6EDF5
+    static readonly Color ColMuted     = new Color(0.580f, 0.639f, 0.722f, 1f);    // #94A3B8
+    static readonly Color ColFaint     = new Color(0.392f, 0.455f, 0.545f, 1f);    // #64748B
+    static readonly Color ColInk       = new Color(0.024f, 0.035f, 0.055f, 1f);    // CTA text
 
     // ---------- PlayerPrefs keys (shared with the drill scenes) ----------
     const string UseMarkerPrefKey  = "CMVR_UseMarker";    // 1 = with marker, 0 = without (MineSimulationManager)
@@ -127,10 +145,14 @@ public class MainMenuController : MonoBehaviour
     const string BackendUrlPrefKey = "CMVR_BackendUrl";   // BackendSync
     const string DefaultTraineeId  = "EMP-1042";
 
+    // Old serialized defaults (scenes saved with v4/v5 still carry them).
+    const string LegacyTitle       = "MINE DISPATCH CONSOLE";
+    const string LegacySubtitle    = "AR / VR SAFETY TRAINING & ASSESSMENT";
+    const string LegacyInstitution = "VIT PUNE  |  CSE (AI & ML)";
+
     // ---------- modal state: one coroutine handle + state per dialog ----------
     class ModalState
     {
-        public string name;
         public GameObject root;
         public CanvasGroup group;
         public RectTransform panel;
@@ -147,32 +169,101 @@ public class MainMenuController : MonoBehaviour
         public float k = 1f, v;
     }
 
+    // One frosted glass surface: container + fill + rim.
+    sealed class Glass
+    {
+        public RectTransform rt;
+        public Image fill;
+        public Image rim;
+    }
+
+    // Linear vertex-colour gradient for any uGUI Graphic (works with sliced
+    // sprites because the colour is a linear function of vertex position).
+    public sealed class MenuGradient : BaseMeshEffect
+    {
+        public Color from = Color.white;
+        public Color to = Color.white;
+        public Vector2 direction = Vector2.right;
+
+        public void Configure(Color a, Color b, Vector2 dir)
+        {
+            from = a;
+            to = b;
+            direction = dir;
+            if (graphic != null) graphic.SetVerticesDirty();
+        }
+
+        public override void ModifyMesh(VertexHelper vh)
+        {
+            if (!IsActive() || vh == null) return;
+            int count = vh.currentVertCount;
+            if (count == 0) return;
+            UIVertex vert = UIVertex.simpleVert;
+            float min = float.MaxValue, max = float.MinValue;
+            for (int i = 0; i < count; i++)
+            {
+                vh.PopulateUIVertex(ref vert, i);
+                float p = vert.position.x * direction.x + vert.position.y * direction.y;
+                if (p < min) min = p;
+                if (p > max) max = p;
+            }
+            float span = max - min;
+            if (span < 0.0001f) span = 1f;
+            for (int i = 0; i < count; i++)
+            {
+                vh.PopulateUIVertex(ref vert, i);
+                float p = vert.position.x * direction.x + vert.position.y * direction.y;
+                Color g = Color.LerpUnclamped(from, to, (p - min) / span);
+                Color vc = vert.color;
+                vert.color = vc * g;
+                vh.SetUIVertex(vert, i);
+            }
+        }
+    }
+
     // ---------- runtime refs ----------
     Canvas canvas;
     RectTransform rootRT, safeRT;
-    RawImage backgroundPhoto, gridOverlay;
-    Image statusDot, introDot;
-    TextMeshProUGUI clockText, operatorBadgeText, footerLeft;
+    RawImage backgroundPhoto, contourLayer, dustFar, dustNear;
+    Vector2 contourTile = Vector2.one, dustFarTile = Vector2.one, dustNearTile = Vector2.one;
+    Image statusDot, statusPing, statusHalo, arGlow, vrGlow;
+    TextMeshProUGUI clockText, statusText;
+    Color statusColor = new Color(0.063f, 0.725f, 0.506f, 1f);
     ModalState infoModal, modeModal, configModal;
     CanvasGroup toastGroup, fadeGroup;
-    Image toastEdge;
+    Image toastEdge, toastHalo;
     TextMeshProUGUI toastText, fadeLabel;
+    RectTransform loadBar;
+    GameObject loadTrack;
     Button s1Button, s2Button;
     TextMeshProUGUI s1Badge, s2Badge;
+    Image s1BadgeBg, s2BadgeBg;
+    GameObject lastUsedStandard, lastUsedMarker;
     TMP_InputField traineeField, urlField;
-    TextMeshProUGUI urlStatus;
+    Image traineeRim, traineeIcon, urlRim;
+    TextMeshProUGUI traineeCaption, urlStatus;
     readonly List<CanvasGroup> introGroups = new List<CanvasGroup>();
     readonly List<PressFx> pressFx = new List<PressFx>();
+    readonly List<RawImage> sheens = new List<RawImage>();
 
-    Sprite roundSprite, circleSprite, outlineSprite, ringSprite;
-    Texture2D stripeTex, brushedTex, gridTex;
+    // ---------- procedural art (all tracked, all destroyed in OnDestroy) ----------
+    readonly List<Texture2D> runtimeTextures = new List<Texture2D>();
+    readonly List<Sprite> runtimeSprites = new List<Sprite>();
+    readonly Dictionary<int, Sprite> fillSprites = new Dictionary<int, Sprite>();
+    readonly Dictionary<int, Sprite> rimSprites = new Dictionary<int, Sprite>();
+    readonly Dictionary<int, Sprite> specSprites = new Dictionary<int, Sprite>();
+    Texture2D bgTex, dustTex, contourTex, frostTex, sheenTex;
+    Sprite shadowSprite, glowSprite, circleSprite, ringSprite, squircleSprite, squircleRimSprite;
+    Sprite iconAR, iconVR, iconPencil, iconGear, iconArrow, iconCheck, iconBlast, iconJoystick, iconMarker;
+
     Coroutine toastCo;
-
     Rect lastSafe;
     int lastW, lastH;
     bool loading;
     float lastBackTime = -10f;
     float lastClockTick = -10f;
+    int lastClockMinute = -1;
+    int lastNetState = -1;
     string activeTraineeId;
 
     // =================================================================
@@ -183,9 +274,14 @@ public class MainMenuController : MonoBehaviour
         Time.timeScale = 1f; // in case we returned from a paused scene
         if (forcePortrait) Screen.orientation = ScreenOrientation.Portrait;
 
+        consoleTitle    = Modernize(consoleTitle, LegacyTitle, "COALMINE VR");
+        consoleSubtitle = Modernize(consoleSubtitle, LegacySubtitle, "UNDERGROUND SAFETY & EMERGENCY SIMULATOR");
+        institution     = Modernize(institution, LegacyInstitution, "VIT PUNE  -  CSE AI&ML");
+
         string fallbackId = string.IsNullOrEmpty(operatorId) ? DefaultTraineeId : operatorId;
         activeTraineeId = SanitizeId(PlayerPrefs.GetString(TraineeIdPrefKey, fallbackId));
-        if (string.IsNullOrEmpty(activeTraineeId)) activeTraineeId = fallbackId;
+        if (string.IsNullOrEmpty(activeTraineeId)) activeTraineeId = SanitizeId(fallbackId);
+        if (string.IsNullOrEmpty(activeTraineeId)) activeTraineeId = DefaultTraineeId;
         operatorId = activeTraineeId;
         PlayerPrefs.SetString(TraineeIdPrefKey, activeTraineeId);
         PlayerPrefs.Save();
@@ -194,16 +290,10 @@ public class MainMenuController : MonoBehaviour
         CaptureOldBackground();
         if (hideOtherCanvases) HideOtherCanvases();
 
-        roundSprite   = MakeRoundSprite(64, 20, 20);
-        circleSprite  = MakeRoundSprite(64, 32, 0);
-        outlineSprite = MakeOutlineSprite(64, 20, 2.0f, 20);
-        ringSprite    = MakeOutlineSprite(64, 32, 3.0f, 0);
-        stripeTex     = MakeStripeTexture();
-        brushedTex    = MakeBrushedTexture(128, 128);
-        gridTex       = MakeGridTexture(64);
-
+        BuildArt();
         BuildConsole();
         PushBackendString(new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, activeTraineeId);
+        RefreshTelemetry();
         StartCoroutine(IntroRoutine());
     }
 
@@ -217,24 +307,39 @@ public class MainMenuController : MonoBehaviour
             FitBackground();
         }
 
-        // Breathing status LEDs on the console badge + module header.
-        float led = 0.55f + 0.45f * Mathf.Sin(Time.unscaledTime * 3f);
+        float t = Time.unscaledTime;
+        ApplyDrift(t);
+
+        // Live status LED: breathing core + expanding ping ring.
         if (statusDot != null)
+            statusDot.color = WithA(statusColor, 0.70f + 0.30f * Mathf.Sin(t * 3.2f));
+        if (statusPing != null)
         {
-            Color c = ColGreen; c.a = led;
-            statusDot.color = c;
-        }
-        if (introDot != null)
-        {
-            Color c = ColGreen; c.a = 0.45f + 0.4f * Mathf.Sin(Time.unscaledTime * 3f + 1.1f);
-            introDot.color = c;
+            float ph = Mathf.Repeat(t * 0.8f, 1f);
+            float s = 1f + ph * 1.6f;
+            statusPing.rectTransform.localScale = new Vector3(s, s, 1f);
+            statusPing.color = WithA(statusColor, (1f - ph) * 0.70f);
         }
 
-        // Dispatch clock: one refresh per second, never per frame.
-        if (clockText != null && Time.unscaledTime - lastClockTick >= 1f)
+        // Hero badge halos breathe slowly, out of phase.
+        if (arGlow != null) arGlow.color = WithA(ColAmber, 0.24f + 0.10f * Mathf.Sin(t * 1.6f));
+        if (vrGlow != null) vrGlow.color = WithA(ColCyan, 0.24f + 0.10f * Mathf.Sin(t * 1.6f + 1.7f));
+
+        // CTA sheen sweeps (uvRect only changes while a sweep is visible).
+        for (int i = 0; i < sheens.Count; i++)
         {
-            lastClockTick = Time.unscaledTime;
-            clockText.text = System.DateTime.Now.ToString("HH:mm:ss");
+            RawImage sh = sheens[i];
+            if (sh == null || !sh.isActiveAndEnabled) continue;
+            float ph = Mathf.Repeat(t * 0.28f + i * 0.31f, 1f);
+            float x = ph < 0.5f ? Mathf.Lerp(1.2f, -1.2f, ph / 0.5f) : -2f;
+            sh.uvRect = new Rect(x, 0f, 1f, 1f);
+        }
+
+        // Clock + network state: one check per second, text only on change.
+        if (t - lastClockTick >= 1f)
+        {
+            lastClockTick = t;
+            RefreshTelemetry();
         }
 
         UpdatePressFx(Time.unscaledDeltaTime);
@@ -243,23 +348,23 @@ public class MainMenuController : MonoBehaviour
 
     void OnDestroy()
     {
-        DestroySprite(roundSprite);
-        DestroySprite(circleSprite);
-        DestroySprite(outlineSprite);
-        DestroySprite(ringSprite);
-        roundSprite = circleSprite = outlineSprite = ringSprite = null;
-        if (stripeTex != null)  Destroy(stripeTex);
-        if (brushedTex != null) Destroy(brushedTex);
-        if (gridTex != null)    Destroy(gridTex);
-        stripeTex = brushedTex = gridTex = null;
+        for (int i = 0; i < runtimeSprites.Count; i++)
+            if (runtimeSprites[i] != null) Destroy(runtimeSprites[i]);
+        for (int i = 0; i < runtimeTextures.Count; i++)
+            if (runtimeTextures[i] != null) Destroy(runtimeTextures[i]);
+        runtimeSprites.Clear();
+        runtimeTextures.Clear();
+        fillSprites.Clear();
+        rimSprites.Clear();
+        specSprites.Clear();
+        sheens.Clear();
+        pressFx.Clear();
     }
 
-    static void DestroySprite(Sprite s)
+    static string Modernize(string value, string legacy, string modern)
     {
-        if (s == null) return;
-        Texture2D tex = s.texture;
-        Destroy(s);
-        if (tex != null) Destroy(tex);
+        if (string.IsNullOrEmpty(value) || value == legacy) return modern;
+        return value;
     }
 
     // =================================================================
@@ -277,7 +382,7 @@ public class MainMenuController : MonoBehaviour
 #endif
     }
 
-    // Reuse the background your teammate put into the old menu, if any.
+    // Reuse the background photo of the old menu, if any.
     void CaptureOldBackground()
     {
         if (backgroundTexture != null) return;
@@ -313,7 +418,7 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildConsole()
     {
-        GameObject rootGO = new GameObject("DispatchConsoleHUD");
+        GameObject rootGO = new GameObject("ObsidianTelemetryHUD");
         canvas = rootGO.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 10;
@@ -332,8 +437,9 @@ public class MainMenuController : MonoBehaviour
         ApplySafeArea();
 
         BuildHeader(safeRT);
+        BuildPillBar(safeRT);
         BuildContent(safeRT);
-        BuildFooter(safeRT);
+        BuildDock(safeRT);
 
         // Sibling order = stacking order: scenario < mode < config < toast < fade.
         BuildScenarioModal(rootRT);
@@ -341,119 +447,128 @@ public class MainMenuController : MonoBehaviour
         BuildConfigModal(rootRT);
         BuildToast(rootRT);
         BuildFadeOverlay(rootRT);
+
+        foreach (CanvasGroup g in introGroups) g.alpha = 0f;
     }
 
+    // Obsidian gradient + optional photo + volumetric glows + radar contours + dust.
+    // Lives in its own nested canvas so the per-frame UV drift only rebuilds this layer.
     void BuildBackground()
     {
-        Image solid = Plain("BackdropColor", rootRT, ColBg);
+        RectTransform back = NewRect("Backdrop", rootRT);
+        Fill(back, 0, 0, 0, 0);
+        back.gameObject.AddComponent<Canvas>();
+
+        Image solid = Plain("Obsidian", back, ColObsidian);
         Fill(solid.rectTransform, 0, 0, 0, 0);
 
         if (backgroundTexture != null)
         {
-            RectTransform rt = NewRect("BackdropPhoto", rootRT);
+            RectTransform rt = NewRect("BackdropPhoto", back);
             Fill(rt, 0, 0, 0, 0);
             backgroundPhoto = rt.gameObject.AddComponent<RawImage>();
             backgroundPhoto.texture = backgroundTexture;
             backgroundPhoto.raycastTarget = false;
         }
 
-        Image shade = Plain("BackdropShade", rootRT, new Color(0.012f, 0.016f, 0.020f, backgroundShade));
-        Fill(shade.rectTransform, 0, 0, 0, 0);
+        RawImage grad = Layer("ObsidianGradient", back, bgTex,
+                              new Color(1f, 1f, 1f, backgroundTexture != null ? backgroundShade : 1f));
+        grad.uvRect = new Rect(0f, 0f, 1f, 1f);
 
-        if (showBlueprintGrid)
-        {
-            RectTransform gr = NewRect("BlueprintGrid", rootRT);
-            Fill(gr, 0, 0, 0, 0);
-            gridOverlay = gr.gameObject.AddComponent<RawImage>();
-            gridOverlay.texture = gridTex;
-            gridOverlay.color = new Color(0.22f, 0.74f, 0.97f, 0.06f);
-            gridOverlay.raycastTarget = false;
-        }
+        Image amber = NewImage("AmbientAmber", back, glowSprite, WithA(ColAmber, 0.07f));
+        Fixed(amber.rectTransform, new Vector2(0f, 1f), new Vector2(0.5f, 0.5f), new Vector2(60f, -240f), new Vector2(1300f, 1300f));
+        Image cyan = NewImage("AmbientCyan", back, glowSprite, WithA(ColCyan, 0.08f));
+        Fixed(cyan.rectTransform, new Vector2(1f, 0f), new Vector2(0.5f, 0.5f), new Vector2(-40f, 420f), new Vector2(1400f, 1400f));
+
+        if (showBlueprintGrid && contourTex != null)
+            contourLayer = Layer("RadarContours", back, contourTex, new Color(0.22f, 0.74f, 0.97f, 0.075f));
+        dustFar = Layer("DustFar", back, dustTex, new Color(0.85f, 0.90f, 1f, 0.22f));
+        dustNear = Layer("DustNear", back, dustTex, new Color(1f, 0.93f, 0.80f, 0.30f));
 
         FitBackground();
     }
 
+    RawImage Layer(string name, Transform parent, Texture tex, Color color)
+    {
+        RectTransform rt = NewRect(name, parent);
+        Fill(rt, 0, 0, 0, 0);
+        RawImage ri = rt.gameObject.AddComponent<RawImage>();
+        ri.texture = tex;
+        ri.color = color;
+        ri.raycastTarget = false;
+        return ri;
+    }
+
     // -----------------------------------------------------------------
-    //  HEADER: console identity (left) + status badge (right)
-    //          + operator bar (Trainee ID field + SERVER CONFIG)
+    //  HEADER: COALMINE VR + subtitle + institution
     // -----------------------------------------------------------------
     void BuildHeader(Transform parent)
     {
-        RectTransform header = Plate("Header", parent, ColPlate, false, true);
-        TopStrip(header, 20, 20, 12, 304);
-        Rivets(header, 12f);
+        RectTransform header = NewRect("Header", parent);
+        TopStrip(header, Margin, Margin, HeaderTop, 150f);
+        introGroups.Add(header.gameObject.AddComponent<CanvasGroup>());
 
-        // Safety-yellow command bar down the left edge.
-        Image bar = Plain("CommandBar", header, ColYellow);
-        LeftStrip(bar.rectTransform, 0, 8, 22, 22);
-
-        // Hazard stripe along the bottom edge of the header.
-        RawImage stripe = NewStripe("HeaderStripe", header, 12);
-        BottomStrip(stripe.rectTransform, 20, 20, 12, 12);
-
-        TextMeshProUGUI title = Txt(header, consoleTitle, FsDisplay, ColYellow,
+        TextMeshProUGUI title = Txt(header, AccentLastWord(consoleTitle), FsDisplay, ColText,
                                     TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(title.rectTransform, 34, 352, 20, 58);
+        title.characterSpacing = 5f;
+        TopStrip(title.rectTransform, 0f, 0f, 0f, 80f);
 
-        TextMeshProUGUI sub = Txt(header, consoleSubtitle, FsBody, ColCyan,
+        TextMeshProUGUI sub = Txt(header, consoleSubtitle, FsSub, WithA(ColText, 0.80f),
                                   TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(sub.rectTransform, 34, 352, 84, 34);
+        sub.characterSpacing = 3f;
+        TopStrip(sub.rectTransform, 2f, 0f, 84f, 32f);
 
-        TextMeshProUGUI inst = Txt(header, institution, FsLabel, ColMuted,
-                                   TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true, true);
-        TopStrip(inst.rectTransform, 34, 352, 122, 30);
+        Image accent = Plain("AccentLine", header, Color.white);
+        Fixed(accent.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(2f, -133f), new Vector2(88f, 4f));
+        SetGradient(accent, ColAmber, ColCyanHi, Vector2.right);
 
-        BuildOperatorBadge(header);
-        BuildOperatorBar(header);
+        TextMeshProUGUI inst = Txt(header, institution, FsMicro, ColMuted,
+                                   TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        inst.characterSpacing = 3f;
+        TopStrip(inst.rectTransform, 108f, 0f, 120f, 26f);
     }
 
-    // Neutral, name-free console badge: system state, live operator ID, clock.
-    void BuildOperatorBadge(Transform parent)
+    static string AccentLastWord(string title)
     {
-        RectTransform badge = Plate("OperatorBadge", parent, ColPlate2, false, false);
-        Fixed(badge, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-22, -20), new Vector2(312, 140));
-        Rivets(badge, 12f);
-
-        TextMeshProUGUI lbl = Txt(badge, "SYSTEM STATUS", FsMicro, ColMuted,
-                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
-        TopStrip(lbl.rectTransform, 20, 16, 10, 24);
-
-        Image bezel = NewImage("StatusBezel", badge, ringSprite, new Color(1f, 1f, 1f, 0.22f));
-        Fixed(bezel.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(15, -35), new Vector2(26, 26));
-
-        statusDot = NewImage("StatusLED", badge, circleSprite, ColGreen);
-        Fixed(statusDot.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(20, -40), new Vector2(16, 16));
-
-        TextMeshProUGUI state = Txt(badge, systemStatus, FsH2, ColGreen,
-                                    TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(state.rectTransform, 44, 16, 34, 32);
-
-        TextMeshProUGUI clk = Txt(badge, "00:00:00", FsLabel, ColCyan,
-                                  TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
-        TopStrip(clk.rectTransform, 160, 18, 36, 30);
-        clockText = clk;
-
-        Image rule = Plain("BadgeRule", badge, ColEdge);
-        TopStrip(rule.rectTransform, 20, 18, 74, 2);
-
-        operatorBadgeText = Txt(badge, "OPR  " + activeTraineeId, FsLabel, ColYellow,
-                                TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(operatorBadgeText.rectTransform, 20, 16, 82, 28);
-
-        TextMeshProUGUI lic = Txt(badge, "LICENCE  DGMS / TRG", FsMicro, ColMuted,
-                                  TextAlignmentOptions.MidlineLeft, FontStyles.Normal, false, true);
-        TopStrip(lic.rectTransform, 20, 16, 110, 24);
+        if (string.IsNullOrEmpty(title)) return "";
+        int sp = title.LastIndexOf(' ');
+        if (sp <= 0 || sp >= title.Length - 1) return title;
+        return title.Substring(0, sp + 1) + "<color=#38BDF8>" + title.Substring(sp + 1) + "</color>";
     }
 
-    // Operator bar: editable Trainee ID (persisted immediately) + SERVER CONFIG utility.
-    void BuildOperatorBar(Transform parent)
+    // -----------------------------------------------------------------
+    //  TELEMETRY PILL BAR: Trainee ID | live status | SERVER
+    // -----------------------------------------------------------------
+    void BuildPillBar(Transform parent)
     {
-        RectTransform barRT = NewRect("OperatorBar", parent);
-        TopStrip(barRT, 22, 22, 158, TouchMin);
+        RectTransform bar = NewRect("TelemetryBar", parent);
+        TopStrip(bar, Margin, Margin, BarTop, TouchMin);
+        introGroups.Add(bar.gameObject.AddComponent<CanvasGroup>());
 
-        traineeField = MakeInputField(barRT, "TraineeIdField", activeTraineeId, "ENTER TRAINEE ID", FsH2, 196f);
+        HorizontalLayoutGroup hlg = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 14f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = true;
+
+        BuildTraineePill(bar);
+        BuildStatusPill(bar);
+        BuildServerButton(bar);
+    }
+
+    void BuildTraineePill(Transform parent)
+    {
+        traineeField = MakeInputField(parent, "TraineeIdPill", activeTraineeId, "ENTER ID", 30f, 55,
+                                      new Vector4(32f, 10f, 86f, 42f), out traineeRim);
         RectTransform frt = (RectTransform)traineeField.transform;
-        Fill(frt, 0, 0, 318, 0);
+        LayoutElement le = frt.gameObject.AddComponent<LayoutElement>();
+        le.minWidth = 290f;
+        le.preferredWidth = 360f;
+        le.flexibleWidth = 1.25f;
+        le.layoutPriority = 2;
+
         traineeField.characterLimit = 16;
         traineeField.contentType = TMP_InputField.ContentType.Custom;
         traineeField.lineType = TMP_InputField.LineType.SingleLine;
@@ -463,182 +578,375 @@ public class MainMenuController : MonoBehaviour
         traineeField.onValidateInput = ValidateIdChar;
         traineeField.onValueChanged.AddListener(OnTraineeIdChanged);
         traineeField.onEndEdit.AddListener(OnTraineeIdCommitted);
+        traineeField.onSelect.AddListener(_ => SetTraineeFocus(true));
+        traineeField.onDeselect.AddListener(_ => SetTraineeFocus(false));
 
-        // Static caption inside the field, left of the text area.
-        TextMeshProUGUI cap = Txt(frt, "TRAINEE ID", FsLabel, ColYellow,
-                                  TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        Fixed(cap.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(24, 0), new Vector2(160, 40));
-        Image div = Plain("CaptionRule", frt, ColEdge);
-        Fixed(div.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(184, 0), new Vector2(2, 62));
+        traineeCaption = Txt(frt, "TRAINEE ID", FsNano, WithA(ColAmberHi, 0.85f),
+                             TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        traineeCaption.characterSpacing = 3f;
+        TopStrip(traineeCaption.rectTransform, 32f, 86f, 18f, 22f);
 
-        Button cfg = MakeButton(barRT, "BtnServerConfig", "SERVER CONFIG", ColCyanDim, OpenConfigModal, FsLabel);
-        RectTransform crt = (RectTransform)cfg.transform;
-        crt.anchorMin = new Vector2(1f, 0f);
-        crt.anchorMax = new Vector2(1f, 1f);
-        crt.pivot = new Vector2(1f, 0.5f);
-        crt.offsetMin = new Vector2(-302f, 0f);
-        crt.offsetMax = new Vector2(0f, 0f);
+        Image well = NewImage("EditWell", frt, circleSprite, new Color(1f, 1f, 1f, 0.06f));
+        Fixed(well.rectTransform, new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-52f, 0f), new Vector2(62f, 62f));
+        traineeIcon = NewImage("EditIcon", frt, iconPencil, ColMuted);
+        traineeIcon.preserveAspect = true;
+        Fixed(traineeIcon.rectTransform, new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-52f, 0f), new Vector2(30f, 30f));
+    }
+
+    void SetTraineeFocus(bool on)
+    {
+        if (traineeRim != null) traineeRim.color = on ? WithA(ColAmberHi, 0.95f) : ColRimInput;
+        if (traineeIcon != null) traineeIcon.color = on ? ColAmberHi : ColMuted;
+        if (traineeCaption != null) traineeCaption.color = on ? ColAmberHi : WithA(ColAmberHi, 0.85f);
+    }
+
+    void BuildStatusPill(Transform parent)
+    {
+        Glass g = MakeGlass("StatusPill", parent, 55, ColGlass, ColRim, 0.28f, 1, false, false);
+        LayoutElement le = g.rt.gameObject.AddComponent<LayoutElement>();
+        le.minWidth = 250f;
+        le.preferredWidth = 320f;
+        le.flexibleWidth = 1f;
+        le.layoutPriority = 2;
+
+        statusHalo = NewImage("StatusHalo", g.rt, glowSprite, WithA(ColEmerald, 0.35f));
+        Fixed(statusHalo.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(46f, 0f), new Vector2(66f, 66f));
+        statusPing = NewImage("StatusPing", g.rt, ringSprite, ColEmerald);
+        Fixed(statusPing.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(46f, 0f), new Vector2(24f, 24f));
+        statusDot = NewImage("StatusDot", g.rt, circleSprite, ColEmerald);
+        Fixed(statusDot.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(46f, 0f), new Vector2(16f, 16f));
+
+        statusText = Txt(g.rt, "", FsNano, ColEmeraldHi, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        statusText.characterSpacing = 2f;
+        TopStrip(statusText.rectTransform, 78f, 24f, 20f, 24f);
+
+        clockText = Txt(g.rt, "--:--", 34f, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        clockText.characterSpacing = 3f;
+        TopStrip(clockText.rectTransform, 78f, 24f, 46f, 46f);
+
+        TextMeshProUGUI local = Txt(g.rt, "LOCAL", FsNano, ColFaint, TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
+        local.characterSpacing = 3f;
+        TopStrip(local.rectTransform, 78f, 30f, 56f, 30f);
+    }
+
+    void BuildServerButton(Transform parent)
+    {
+        Glass g = MakeGlass("BtnServer", parent, 34, ColGlass, ColRim, 0.28f, 1, false, true);
+
+        Image gear = NewImage("GearIcon", g.rt, iconGear, ColCyanHi);
+        gear.preserveAspect = true;
+        Fixed(gear.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -20f), new Vector2(42f, 42f));
+
+        TextMeshProUGUI l = Txt(g.rt, "SERVER", FsNano, ColText, TextAlignmentOptions.Center, FontStyles.Bold, false, true);
+        l.characterSpacing = 3f;
+        BottomStrip(l.rectTransform, 6f, 6f, 16f, 24f);
+
+        Button b = FinishButton(g, OpenConfigModal);
+        LayoutElement le = b.GetComponent<LayoutElement>();
+        le.minWidth = 140f;
+        le.preferredWidth = 150f;
+        le.flexibleWidth = 0f;
+        le.layoutPriority = 2;
+    }
+
+    // Clock (HH:mm, text only when the minute changes) + network state.
+    void RefreshTelemetry()
+    {
+        System.DateTime now = System.DateTime.Now;
+        int minute = now.Hour * 60 + now.Minute;
+        if (clockText != null && minute != lastClockMinute)
+        {
+            lastClockMinute = minute;
+            clockText.text = now.ToString("HH:mm");
+        }
+
+        int net = Application.internetReachability == NetworkReachability.NotReachable ? 0 : 1;
+        if (net != lastNetState)
+        {
+            lastNetState = net;
+            string word = string.IsNullOrEmpty(systemStatus) ? "ONLINE" : systemStatus;
+            statusColor = net == 1 ? ColEmerald : ColAmber;
+            if (statusText != null)
+            {
+                statusText.text = net == 1 ? word + " - ATLAS SYNC" : "OFFLINE - LOCAL QUEUE";
+                statusText.color = net == 1 ? ColEmeraldHi : ColAmberHi;
+            }
+            if (statusHalo != null) statusHalo.color = WithA(statusColor, 0.35f);
+        }
     }
 
     // -----------------------------------------------------------------
-    //  CONTENT: module selector + statistic chips
+    //  CONTENT: section head + two hero module cards
     // -----------------------------------------------------------------
     void BuildContent(Transform parent)
     {
-        RectTransform content = NewRect("Content", parent);
-        Fill(content, 20, 112, 20, 328);
+        RectTransform content = NewRect("Modules", parent);
+        Fill(content, Margin, ContentBottom, Margin, ContentTop);
 
         VerticalLayoutGroup vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.spacing = 20f;
+        vlg.spacing = 22f;
         vlg.childAlignment = TextAnchor.UpperCenter;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
-        // ---- selector header ----
-        RectTransform intro = NewRect("Intro", content);
-        intro.gameObject.AddComponent<LayoutElement>().preferredHeight = 104f;
+        BuildSectionHead(content);
 
-        TextMeshProUGUI head = Txt(intro, "SELECT A TRAINING MODULE", FsH1, Color.white,
-                                   TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(head.rectTransform, 6, 272, 0, 46);
+        CanvasGroup arCard = BuildHeroCard(content, "Card_AR", ColAmber, ColAmberHi, iconAR,
+            "MODULE 01  -  FIELD AR", "AR EQUIPMENT INSPECTION",
+            "Scan mine safety gear through a live 3D reticle, lock all six PPE targets and prove it in a scored quiz.",
+            new[] { "6 PPE TARGETS", "3D HOLOGRAM", "LIVE QUIZ" },
+            "LAUNCH AR INSPECTION", OnStartARMode, out arGlow);
 
-        RectTransform pill = Plate("OfflinePill", intro, ColPlate2, false, false);
-        Fixed(pill, new Vector2(1, 1), new Vector2(1, 1), new Vector2(0, 0), new Vector2(252, 44));
-        introDot = NewImage("OfflineLED", pill, circleSprite, ColGreen);
-        Fixed(introDot.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(16, 0), new Vector2(14, 14));
-        TextMeshProUGUI st = Txt(pill, "OFFLINE-READY", FsMicro, ColGreen,
-                                 TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
-        Fill(st.rectTransform, 38, 2, 14, 2);
+        CanvasGroup vrCard = BuildHeroCard(content, "Card_VR", ColCyan, ColCyanHi, iconVR,
+            "MODULE 02  -  VR DRILLS", "VR DISASTER DRILLS",
+            "Survive a roof fall, toxic gas and a blackout smoke maze, then run a controlled blast and misfire protocol.",
+            new[] { "ROOF FALL", "SMOKE MAZE", "BLASTING" },
+            "ENTER VR EMERGENCY DRILLS", OnVRModeClicked, out vrGlow);
 
-        TextMeshProUGUI hint = Txt(intro, "Every answer is scored on this device. Results sync to the trainer dashboard when online.",
-                                   FsBody, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
-        TopStrip(hint.rectTransform, 6, 6, 54, 46);
-
-        // ---- module cards ----
-        Button arBtn, vrBtn;
-        CanvasGroup arCard = BuildCard(content, "Card_AR", "MODULE 01  |  AR", "AR EQUIPMENT INSPECTION",
-            new[]
-            {
-                "3D scanner reticle with live target lock",
-                "6 items: helmet, mask, signs, gas detector",
-                "Scored quiz with instant feedback"
-            },
-            "LAUNCH AR INSPECTION", ColYellow, ColYellowDim, OnStartARMode, out arBtn);
-
-        CanvasGroup vrCard = BuildCard(content, "Card_VR", "MODULE 02  |  VR", "VR DISASTER DRILLS",
-            new[]
-            {
-                "<b>Scenario 01:</b> Roof fall, toxic gas & blackout smoke maze",
-                "<b>Scenario 02:</b> Controlled blasting & misfire protocol",
-                "Timed decisions + DGMS competency certificates"
-            },
-            "ENTER VR EMERGENCY DRILLS", ColCyan, ColCyanDim, OnVRModeClicked, out vrBtn);
-
-        // ---- statistic chips (bottom strip) ----
-        RectTransform strip = NewRect("Stats", content);
-        LayoutElement sle = strip.gameObject.AddComponent<LayoutElement>();
-        sle.preferredHeight = 134f;
-        sle.flexibleHeight = 0f;
-        HorizontalLayoutGroup hlg = strip.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hlg.spacing = 14f;
-        hlg.childControlWidth = true;
-        hlg.childControlHeight = true;
-        hlg.childForceExpandWidth = true;
-        hlg.childForceExpandHeight = true;
-        CanvasGroup c1 = BuildChip(strip, "06", "AR INSPECTION ITEMS", ColYellow);
-        CanvasGroup c2 = BuildChip(strip, "02", "LIVE VR DRILL SCENARIOS", ColCyan);
-        CanvasGroup c3 = BuildChip(strip, "ARCORE", "ANDROID 10+ DEVICE", ColGreen);
+        // Soaks up part of the spare height on tall phones so the cards do not over-stretch.
+        RectTransform spacer = NewRect("Spacer", content);
+        LayoutElement sp = spacer.gameObject.AddComponent<LayoutElement>();
+        sp.minHeight = 0f;
+        sp.preferredHeight = 0f;
+        sp.flexibleHeight = 0.5f;
 
         introGroups.Add(arCard);
         introGroups.Add(vrCard);
-        introGroups.Add(c1);
-        introGroups.Add(c2);
-        introGroups.Add(c3);
-        foreach (CanvasGroup g in introGroups) g.alpha = 0f;
     }
 
-    CanvasGroup BuildCard(Transform parent, string name, string tag, string title, string[] bullets,
-                          string btnLabel, Color accent, Color btnColor,
-                          UnityEngine.Events.UnityAction onClick, out Button btn)
+    void BuildSectionHead(Transform parent)
     {
-        RectTransform card = Plate(name, parent, ColPlate, false, true);
+        RectTransform head = NewRect("SectionHead", parent);
+        LayoutElement le = head.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = 40f;
+        le.preferredHeight = 40f;
+        le.flexibleHeight = 0f;
+        introGroups.Add(head.gameObject.AddComponent<CanvasGroup>());
+
+        TextMeshProUGUI l = Txt(head, "SELECT TRAINING MODULE", FsMicro, ColMuted,
+                                TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        l.characterSpacing = 4f;
+        Fill(l.rectTransform, 4f, 0f, 0f, 0f);
+        float lw = l.GetPreferredValues(l.text).x;
+
+        TextMeshProUGUI r = Txt(head, "2 MODULES READY", FsNano, ColEmeraldHi,
+                                TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
+        r.characterSpacing = 3f;
+        Fill(r.rectTransform, 0f, 0f, 4f, 0f);
+        float rw = r.GetPreferredValues(r.text).x;
+
+        Image dot = NewImage("ReadyDot", head, circleSprite, ColEmerald);
+        Fixed(dot.rectTransform, new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-rw - 20f, 0f), new Vector2(10f, 10f));
+
+        Image rule = Plain("Rule", head, new Color(1f, 1f, 1f, 0.08f));
+        RectTransform rrt = rule.rectTransform;
+        rrt.anchorMin = new Vector2(0f, 0.5f);
+        rrt.anchorMax = new Vector2(1f, 0.5f);
+        rrt.offsetMin = new Vector2(lw + 24f, -0.75f);
+        rrt.offsetMax = new Vector2(-(rw + 42f), 0.75f);
+    }
+
+    CanvasGroup BuildHeroCard(Transform parent, string name, Color acc, Color accHi, Sprite icon,
+                              string category, string title, string summary, string[] tags,
+                              string cta, UnityEngine.Events.UnityAction onClick, out Image glow)
+    {
+        Glass g = MakeGlass(name, parent, 40, Color.white, ColRim, 0.32f, 2, true, false);
+        RectTransform card = g.rt;
+        // Glass tinted by the module accent in the top-left corner, fading to neutral.
+        Color tinted = Color.Lerp(ColGlass, acc, 0.10f);
+        tinted.a = 0.82f;
+        SetGradient(g.fill, tinted, ColGlass, new Vector2(1f, -1f));
+
         LayoutElement le = card.gameObject.AddComponent<LayoutElement>();
-        le.preferredHeight = 470f;
-        le.flexibleHeight = 1f;          // share any spare height on tall phones
+        le.minHeight = 478f;
+        le.preferredHeight = 500f;
+        le.flexibleHeight = 1f;
         CanvasGroup cg = card.gameObject.AddComponent<CanvasGroup>();
-        Rivets(card, 14f);
 
-        Image bar = Plain("Accent", card, accent);
-        LeftStrip(bar.rectTransform, 0, 9, 22, 22);
+        // Precision accent hairline along the top edge.
+        Image hair = Plain("AccentHairline", card, Color.white);
+        Fixed(hair.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -1f), new Vector2(300f, 2f));
+        SetGradient(hair, WithA(accHi, 0.95f), WithA(accHi, 0f), Vector2.right);
 
-        RectTransform chip = Plate("Tag", card, new Color(accent.r * 0.28f, accent.g * 0.28f, accent.b * 0.28f, 0.55f), false, false);
-        Fixed(chip, new Vector2(0, 1), new Vector2(0, 1), new Vector2(36, -24), new Vector2(286, 40));
-        TextMeshProUGUI tagT = Txt(chip, tag, FsMicro, accent, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        Fill(tagT.rectTransform, 10, 2, 10, 2);
+        // Large faint watermark of the module emblem.
+        Image wm = NewImage("Watermark", card, icon, WithA(accHi, 0.05f));
+        wm.preserveAspect = true;
+        Fixed(wm.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-26f, 30f), new Vector2(250f, 250f));
 
-        TextMeshProUGUI t = Txt(card, title, FsTitle, Color.white,
-                                TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(t.rectTransform, 36, 28, 76, 52);
+        glow = BuildBadge(card, new Vector2(36f, -34f), 124f, acc, accHi, icon, 0.26f);
 
-        // Bulleted feature list: ASCII bullet, generous line spacing, wraps cleanly.
-        System.Text.StringBuilder sb = new System.Text.StringBuilder();
-        for (int i = 0; i < bullets.Length; i++)
+        RectTransform cat = AccentPill(card, "Category", category, acc, accHi, 40f, FsMicro);
+        Fixed(cat, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(186f, -40f), cat.sizeDelta);
+
+        TextMeshProUGUI t = Txt(card, title, FsTitle, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        t.characterSpacing = 1f;
+        TopStrip(t.rectTransform, 186f, 30f, 92f, 58f);
+
+        TextMeshProUGUI s = Txt(card, summary, FsBody, WithA(ColMuted, 0.95f), TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        s.lineSpacing = 6f;
+        TopStrip(s.rectTransform, 38f, 38f, 180f, 76f);
+
+        RectTransform row = NewRect("Tags", card);
+        BottomStrip(row, 36f, 36f, 30f + CtaHeight + 22f, 44f);
+        float x = 0f;
+        for (int i = 0; i < tags.Length; i++)
         {
-            if (i > 0) sb.Append('\n');
-            sb.Append("<color=#FCC721>-</color>  ").Append(bullets[i]);
+            RectTransform tp = MicroPill(row, "Tag", tags[i], new Color(1f, 1f, 1f, 0.045f), new Color(1f, 1f, 1f, 0.12f),
+                                         accHi, WithA(ColText, 0.86f), 44f, FsNano);
+            Fixed(tp, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(x, 0f), tp.sizeDelta);
+            x += tp.sizeDelta.x + 12f;
         }
-        TextMeshProUGUI b = Txt(card, sb.ToString(), FsBody, ColText,
-                                TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
-        b.lineSpacing = 14f;
-        Fill(b.rectTransform, 36, 168, 28, 140);
 
-        Image rule = Plain("CardRule", card, ColEdge);
-        BottomStrip(rule.rectTransform, 36, 36, 156, 2);
-
-        btn = MakeButton(card, "Btn_" + name, btnLabel, btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 36, 36, 30, TouchMin);
+        Button btn = PrimaryButton(card, "CTA_" + name, cta, acc, accHi, onClick, FsButton);
+        BottomStrip((RectTransform)btn.transform, 30f, 30f, 30f, CtaHeight);
         return cg;
     }
 
-    CanvasGroup BuildChip(Transform parent, string value, string label, Color accent)
+    // Glowing tinted squircle badge with a procedural SDF emblem. Returns the halo image.
+    Image BuildBadge(Transform parent, Vector2 topLeft, float size, Color acc, Color accHi, Sprite icon, float glowAlpha)
     {
-        RectTransform chip = Plate("Chip_" + label, parent, ColPlateDeep, false, false);
-        CanvasGroup cg = chip.gameObject.AddComponent<CanvasGroup>();
+        Vector2 center = new Vector2(topLeft.x + size * 0.5f, topLeft.y - size * 0.5f);
+        Vector2 anchor = new Vector2(0f, 1f);
+        Vector2 mid = new Vector2(0.5f, 0.5f);
 
-        Image bar = Plain("ChipAccent", chip, accent);
-        TopStrip(bar.rectTransform, 14, 14, 0, 4);
-
-        TextMeshProUGUI v = Txt(chip, value, FsStat, accent, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        TopStrip(v.rectTransform, 8, 8, 24, 46);
-
-        TextMeshProUGUI l = Txt(chip, label, FsMicro, ColMuted, TextAlignmentOptions.Top, FontStyles.Bold, false, false);
-        TopStrip(l.rectTransform, 10, 10, 74, 48);
-        return cg;
+        Image glow = NewImage("BadgeGlow", parent, glowSprite, WithA(acc, glowAlpha));
+        Fixed(glow.rectTransform, anchor, mid, center, Vector2.one * size * 1.6f);
+        Image fill = NewImage("Badge", parent, squircleSprite, WithA(acc, 0.16f));
+        Fixed(fill.rectTransform, anchor, mid, center, Vector2.one * size);
+        Image rim = NewImage("BadgeRim", parent, squircleRimSprite, WithA(accHi, 0.70f));
+        Fixed(rim.rectTransform, anchor, mid, center, Vector2.one * size);
+        Image ic = NewImage("BadgeIcon", parent, icon, accHi);
+        ic.preserveAspect = true;
+        Fixed(ic.rectTransform, anchor, mid, center, Vector2.one * size * 0.66f);
+        return glow;
     }
 
-    void BuildFooter(Transform parent)
+    // -----------------------------------------------------------------
+    //  FLOATING TELEMETRY DOCK
+    // -----------------------------------------------------------------
+    void BuildDock(Transform parent)
     {
-        RectTransform bar = Plate("Footer", parent, ColPlate, false, false);
-        BottomStrip(bar, 20, 20, 12, 88);
+        Glass g = MakeGlass("TelemetryDock", parent, 50, WithA(ColGlass, 0.88f), ColRim, 0.30f, 2, true, false);
+        BottomStrip(g.rt, Margin, Margin, DockBottom, DockHeight);
+        introGroups.Add(g.rt.gameObject.AddComponent<CanvasGroup>());
 
-        RawImage stripe = NewStripe("FooterStripe", bar, 10);
-        TopStrip(stripe.rectTransform, 20, 20, 6, 10);
-
-        footerLeft = Txt(bar, "", FsMicro, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, true, true);
-        Fill(footerLeft.rectTransform, 32, 6, 190, 20);
-        RefreshFooter();
-
-        TextMeshProUGUI right = Txt(bar, "BUILD v" + Application.version, FsLabel, ColCyan,
-                                    TextAlignmentOptions.MidlineRight, FontStyles.Bold, false, true);
-        Fixed(right.rectTransform, new Vector2(1, 0.5f), new Vector2(1, 0.5f), new Vector2(-32, -5), new Vector2(180, 36));
+        BuildDockCell(g.rt, 0, "6", "AR MODULES", ColAmberHi, null);
+        BuildDockCell(g.rt, 1, "2", "VR SCENARIOS", ColCyanHi, null);
+        BuildDockCell(g.rt, 2, "DGMS", "COMPLIANT", ColEmeraldHi, iconCheck);
+        BuildDockCell(g.rt, 3, AppVersionLabel, "BUILD", ColText, null);
     }
 
-    void RefreshFooter()
+    void BuildDockCell(RectTransform dock, int index, string value, string label, Color accent, Sprite icon)
     {
-        if (footerLeft == null) return;
-        footerLeft.text = "STATION  " + stationName + "   |   OFFLINE-READY   |   SYNC  " + HostOf(GetBackendUrl());
+        RectTransform cell = NewRect("Cell_" + index, dock);
+        cell.anchorMin = new Vector2(index * 0.25f, 0f);
+        cell.anchorMax = new Vector2((index + 1) * 0.25f, 1f);
+        cell.offsetMin = Vector2.zero;
+        cell.offsetMax = Vector2.zero;
+
+        if (index > 0)
+        {
+            Image div = Plain("Divider", cell, new Color(1f, 1f, 1f, 0.10f));
+            Fixed(div.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(2f, 44f));
+        }
+
+        TextMeshProUGUI v = Txt(cell, value, FsH2, accent, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        v.characterSpacing = 1f;
+        TopStrip(v.rectTransform, 8f, 8f, 16f, 36f);
+
+        if (icon != null)
+        {
+            float half = v.GetPreferredValues(value).x * 0.5f;
+            Image ic = NewImage("Icon", cell, icon, accent);
+            ic.preserveAspect = true;
+            Fixed(ic.rectTransform, new Vector2(0.5f, 1f), new Vector2(1f, 0.5f), new Vector2(-half - 8f, -34f), new Vector2(22f, 22f));
+        }
+
+        TextMeshProUGUI l = Txt(cell, label, FsNano - 1f, ColMuted, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        l.characterSpacing = 2f;
+        TopStrip(l.rectTransform, 6f, 6f, 56f, 24f);
+    }
+
+    // =================================================================
+    //  DIALOG SHELL (dim + glass panel + badge header)
+    // =================================================================
+    ModalState NewModal(string name, Transform parent, float halfHeight, UnityEngine.Events.UnityAction onDimTap,
+                        Color acc, Color accHi, Sprite icon, string eyebrow, string title, string subtitle)
+    {
+        RectTransform root = NewRect(name, parent);
+        Fill(root, 0, 0, 0, 0);
+        ModalState m = new ModalState { root = root.gameObject };
+        m.group = root.gameObject.AddComponent<CanvasGroup>();
+
+        // Dim layer, tap to close.
+        Image dim = Plain("Dim", root, new Color(0.012f, 0.020f, 0.031f, 0.84f));
+        Fill(dim.rectTransform, 0, 0, 0, 0);
+        dim.raycastTarget = true;
+        Button dimBtn = dim.gameObject.AddComponent<Button>();
+        dimBtn.transition = Selectable.Transition.None;
+        dimBtn.targetGraphic = dim;
+        Navigation nav = dimBtn.navigation;
+        nav.mode = Navigation.Mode.None;
+        dimBtn.navigation = nav;
+        dimBtn.onClick.AddListener(onDimTap);
+
+        Glass g = MakeGlass("Panel", root, 44, ColGlassDeep, ColRim, 0.34f, 2, true, true);
+        RectTransform panel = g.rt;
+        panel.anchorMin = new Vector2(0f, 0.5f);
+        panel.anchorMax = new Vector2(1f, 0.5f);
+        panel.offsetMin = new Vector2(30f, -halfHeight);
+        panel.offsetMax = new Vector2(-30f, halfHeight);
+        m.panel = panel;
+
+        Image hair = Plain("AccentHairline", panel, Color.white);
+        Fixed(hair.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(44f, -1f), new Vector2(260f, 2f));
+        SetGradient(hair, WithA(accHi, 0.95f), WithA(accHi, 0f), Vector2.right);
+
+        BuildBadge(panel, new Vector2(36f, -36f), 92f, acc, accHi, icon, 0.24f);
+
+        RectTransform eb = AccentPill(panel, "Eyebrow", eyebrow, acc, accHi, 36f, FsNano);
+        Fixed(eb, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(148f, -38f), eb.sizeDelta);
+
+        TextMeshProUGUI tt = Txt(panel, title, FsH1, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        tt.characterSpacing = 2f;
+        TopStrip(tt.rectTransform, 148f, 36f, 80f, 50f);
+
+        TextMeshProUGUI st = Txt(panel, subtitle, FsLabel, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        st.lineSpacing = 4f;
+        TopStrip(st.rectTransform, 40f, 40f, 146f, 62f);
+        return m;
+    }
+
+    // Glass option row shared by the scenario picker and the deployment selector.
+    RectTransform BuildOptionRow(Transform parent, float top, string code, string title, string desc, Color acc, Color accHi,
+                                 Sprite icon, string btnLabel, UnityEngine.Events.UnityAction onClick, out Button btn)
+    {
+        Glass g = MakeGlass("Option_" + code, parent, 30, ColGlassHi, new Color(1f, 1f, 1f, 0.10f), 0.22f, 0, false, false);
+        RectTransform row = g.rt;
+        TopStrip(row, 28f, 28f, top, RowHeight);
+
+        Image hair = Plain("AccentHairline", row, Color.white);
+        Fixed(hair.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, -1f), new Vector2(200f, 2f));
+        SetGradient(hair, WithA(accHi, 0.9f), WithA(accHi, 0f), Vector2.right);
+
+        BuildBadge(row, new Vector2(26f, -26f), 92f, acc, accHi, icon, 0.20f);
+
+        RectTransform pill = AccentPill(row, "Code", code, acc, accHi, 36f, FsNano);
+        Fixed(pill, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(136f, -30f), pill.sizeDelta);
+
+        TextMeshProUGUI t = Txt(row, title, FsH2, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        t.characterSpacing = 1f;
+        TopStrip(t.rectTransform, 136f, 24f, 74f, 48f);
+
+        TextMeshProUGUI d = Txt(row, desc, FsLabel, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, false, false);
+        d.lineSpacing = 4f;
+        TopStrip(d.rectTransform, 30f, 30f, 140f, 84f);
+
+        btn = PrimaryButton(row, "Btn_" + code, btnLabel, acc, accHi, onClick, FsButton);
+        BottomStrip((RectTransform)btn.transform, 24f, 24f, 24f, TouchMin);
+        return row;
     }
 
     // =================================================================
@@ -646,102 +954,73 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildScenarioModal(Transform parent)
     {
-        infoModal = NewModal("VRScenarioModal", parent, 520f, CloseModal);
+        infoModal = NewModal("VRScenarioModal", parent, 578f, CloseModal, ColCyan, ColCyanHi, iconVR,
+                             "MODULE 02  -  VR DRILLS", "SELECT VR HAZARD SCENARIO",
+                             "Choose a live drill. Every decision is timed and scored on this device.");
         RectTransform panel = infoModal.panel;
 
-        TextMeshProUGUI title = Txt(panel, "SELECT VR HAZARD SCENARIO", FsH1, Color.white,
-                                    TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        TopStrip(title.rectTransform, 28, 28, 42, 52);
-        TextMeshProUGUI sub = Txt(panel, "Choose a drill. Every decision is scored on this device.",
-                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, true);
-        TopStrip(sub.rectTransform, 28, 28, 100, 32);
-
-        BuildScenarioRow(panel, 150, "SCENARIO 01: ROOF FALL, TOXIC GAS & SMOKE MAZE",
+        BuildScenarioRow(panel, 226f, "SCENARIO 01", "ROOF FALL, TOXIC GAS & SMOKE MAZE",
             "Roof sounding, tremor and cave-in, methane / CO alarm, self-rescuer donning, then a zero-visibility smoke-maze escape to the shaft cage.",
-            ColYellow, ColGreenDim, "SELECT DEPLOYMENT", OpenModeModal, out s1Button, out s1Badge);
+            ColAmber, ColAmberHi, iconVR, "SELECT DEPLOYMENT", OpenModeModal, out s1Button, out s1Badge, out s1BadgeBg);
 
-        BuildScenarioRow(panel, 500, "SCENARIO 02: CONTROLLED BLASTING & MISFIRE",
+        BuildScenarioRow(panel, 226f + RowHeight + 16f, "SCENARIO 02", "CONTROLLED BLASTING & MISFIRE PROTOCOL",
             "Galvanometer continuity check, sentry clearance and siren, key ignition, then the misfire short-circuit and statutory waiting-period protocol.",
-            ColCyan, ColCyanDim, "START SCENARIO 02", () => LoadScene(blastingSceneName), out s2Button, out s2Badge);
+            ColCyan, ColCyanHi, iconBlast, "START SCENARIO 02", () => LoadScene(blastingSceneName), out s2Button, out s2Badge, out s2BadgeBg);
 
-        Button cancel = MakeButton(panel, "BtnCloseModal", "CANCEL", ColRedDim, CloseModal, FsButton);
-        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
+        Button cancel = GhostButton(panel, "BtnCloseModal", "CANCEL", ColMuted, CloseModal, FsButton);
+        BottomStrip((RectTransform)cancel.transform, 36f, 36f, 32f, TouchMin);
 
         infoModal.root.SetActive(false);
     }
 
-    void BuildScenarioRow(Transform parent, float top, string title, string desc, Color accent, Color btnColor,
-                          string btnLabel, UnityEngine.Events.UnityAction onClick, out Button btn, out TextMeshProUGUI badge)
+    void BuildScenarioRow(Transform parent, float top, string code, string title, string desc, Color acc, Color accHi, Sprite icon,
+                          string btnLabel, UnityEngine.Events.UnityAction onClick,
+                          out Button btn, out TextMeshProUGUI badge, out Image badgeBg)
     {
-        RectTransform box = Plate("Scenario_" + top, parent, ColPlate2, false, false);
-        TopStrip(box, 26, 26, top, 330);
+        RectTransform row = BuildOptionRow(parent, top, code, title, desc, acc, accHi, icon, btnLabel, onClick, out btn);
 
-        Image bar = Plain("Accent", box, accent);
-        LeftStrip(bar.rectTransform, 0, 7, 18, 18);
-
-        TextMeshProUGUI t = Txt(box, title, FsH2, accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(t.rectTransform, 28, 196, 16, 40);
-
-        badge = Txt(box, "", FsMicro, ColGreen, TextAlignmentOptions.MidlineRight, FontStyles.Bold, true, true);
-        Fixed(badge.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-22, -18), new Vector2(176, 34));
-
-        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
-        d.lineSpacing = 8f;
-        TopStrip(d.rectTransform, 28, 28, 64, 116);
-
-        btn = MakeButton(box, "Btn_Start", btnLabel, btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 26, 26, 20, TouchMin);
+        Glass st = MakeGlass("Availability", row, 18, WithA(ColEmerald, 0.14f), new Color(1f, 1f, 1f, 0.10f), 0f, 0, false, false);
+        Fixed(st.rt, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24f, -30f), new Vector2(196f, 36f));
+        badgeBg = st.fill;
+        badge = Txt(st.rt, "AVAILABLE", FsNano, ColEmeraldHi, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        badge.characterSpacing = 2f;
+        Fill(badge.rectTransform, 10f, 0f, 10f, 0f);
     }
 
     // =================================================================
-    //  DEPLOYMENT MODE MODAL (with / without AR marker)
+    //  DEPLOYMENT MODE MODAL (Scenario 01: standard vs AR floor marker)
     // =================================================================
     void BuildModeModal(Transform parent)
     {
-        modeModal = NewModal("VRModeModal", parent, 500f, CloseModeModal);
+        modeModal = NewModal("VRModeModal", parent, 578f, CloseModeModal, ColAmber, ColAmberHi, iconMarker,
+                             "SCENARIO 01  -  DEPLOYMENT", "CHOOSE DEPLOYMENT MODE",
+                             "Spawn the mine in front of you, or anchor it to a printed floor marker and walk the tunnel for real.");
         RectTransform panel = modeModal.panel;
 
-        TextMeshProUGUI title = Txt(panel, "CHOOSE DEPLOYMENT MODE", FsH1, Color.white,
-                                    TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        TopStrip(title.rectTransform, 28, 28, 42, 52);
-        TextMeshProUGUI sub = Txt(panel, "Scenario 01: spawn the mine in front of you, or anchor it to a printed floor marker.",
-                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, false);
-        TopStrip(sub.rectTransform, 28, 28, 100, 56);
-
         // Classic: no camera permission, mine spawns in front of the player.
-        BuildModeRow(panel, 168, "START WITHOUT MARKER",
-            "Classic mode. The mine loads in front of you. Use the joystick or gyroscope to look and move. No camera access needed.",
-            ColCyan, ColCyanDim, StartWithoutMarker);
+        lastUsedStandard = BuildModeRow(panel, 226f, "MODE A", "STANDARD JOYSTICK / GYRO",
+            "Classic mode. The mine loads in front of you. Use the on-screen joystick or the gyroscope to look and move. No camera access needed.",
+            ColCyan, ColCyanHi, iconJoystick, "START STANDARD", StartWithoutMarker);
 
         // AR: point the phone camera at the printed marker; the trainee physically walks the tunnel.
-        BuildModeRow(panel, 494, "START WITH AR MARKER",
-            "Point the camera at the printed MineAnchorMarker on the floor. The mine is anchored to the marker - walk around to explore the tunnel in your room.",
-            ColYellow, new Color(0.52f, 0.40f, 0.09f, 1f), StartWithMarker);
+        lastUsedMarker = BuildModeRow(panel, 226f + RowHeight + 16f, "MODE B", "AR FLOOR MARKER WALK-THROUGH",
+            "Point the camera at the printed MineAnchorMarker on the floor. The mine is anchored to it - walk around to explore the tunnel in your room.",
+            ColAmber, ColAmberHi, iconMarker, "START WITH MARKER", StartWithMarker);
 
-        Button cancel = MakeButton(panel, "BtnCloseModeModal", "CANCEL", ColRedDim, CloseModeModal, FsButton);
-        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
+        Button back = GhostButton(panel, "BtnCloseModeModal", "BACK", ColMuted, CloseModeModal, FsButton);
+        BottomStrip((RectTransform)back.transform, 36f, 36f, 32f, TouchMin);
 
         modeModal.root.SetActive(false);
     }
 
-    void BuildModeRow(Transform parent, float top, string title, string desc, Color accent, Color btnColor,
-                      UnityEngine.Events.UnityAction onClick)
+    GameObject BuildModeRow(Transform parent, float top, string code, string title, string desc, Color acc, Color accHi,
+                            Sprite icon, string btnLabel, UnityEngine.Events.UnityAction onClick)
     {
-        RectTransform box = Plate("Mode_" + top, parent, ColPlate2, false, false);
-        TopStrip(box, 26, 26, top, 310);
-
-        Image bar = Plain("Accent", box, accent);
-        LeftStrip(bar.rectTransform, 0, 7, 18, 18);
-
-        TextMeshProUGUI t = Txt(box, title, FsH2, accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
-        TopStrip(t.rectTransform, 28, 150, 16, 40);
-
-        TextMeshProUGUI d = Txt(box, desc, FsLabel, ColText, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
-        d.lineSpacing = 8f;
-        TopStrip(d.rectTransform, 28, 28, 62, 114);
-
-        Button btn = MakeButton(box, "Btn_ModeStart", "START", btnColor, onClick, FsButton);
-        BottomStrip((RectTransform)btn.transform, 26, 26, 20, TouchMin);
+        RectTransform row = BuildOptionRow(parent, top, code, title, desc, acc, accHi, icon, btnLabel, onClick, out _);
+        RectTransform last = AccentPill(row, "LastUsed", "LAST USED", ColEmerald, ColEmeraldHi, 36f, FsNano);
+        Fixed(last, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24f, -30f), last.sizeDelta);
+        last.gameObject.SetActive(false);
+        return last.gameObject;
     }
 
     // =================================================================
@@ -749,22 +1028,24 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildConfigModal(Transform parent)
     {
-        configModal = NewModal("ServerConfigModal", parent, 430f, CloseConfigModal);
+        configModal = NewModal("ServerConfigModal", parent, 376f, CloseConfigModal, ColCyan, ColCyanHi, iconGear,
+                               "BACKEND LINK", "SERVER CONFIG",
+                               "Backend API used by BackendSync to upload drill results to the Trainer Dashboard. Stored on this device - no rebuild needed.");
         RectTransform panel = configModal.panel;
 
-        TextMeshProUGUI title = Txt(panel, "SERVER CONFIG", FsH1, Color.white,
-                                    TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        TopStrip(title.rectTransform, 28, 28, 42, 52);
-        TextMeshProUGUI sub = Txt(panel, "Backend API used by BackendSync to upload drill results to the Trainer Dashboard. Stored on this device - no rebuild needed.",
-                                  FsLabel, ColMuted, TextAlignmentOptions.Center, FontStyles.Normal, true, false);
-        TopStrip(sub.rectTransform, 40, 40, 100, 64);
+        TextMeshProUGUI station = Txt(panel, "STATION  //  " + stationName, FsNano, ColFaint,
+                                      TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, true);
+        station.characterSpacing = 3f;
+        TopStrip(station.rectTransform, 40f, 40f, 214f, 24f);
 
-        TextMeshProUGUI lbl = Txt(panel, "BACKEND API URL", FsMicro, ColCyan,
+        TextMeshProUGUI lbl = Txt(panel, "BACKEND API URL", FsNano, ColCyanHi,
                                   TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
-        TopStrip(lbl.rectTransform, 40, 40, 186, 26);
+        lbl.characterSpacing = 3f;
+        TopStrip(lbl.rectTransform, 40f, 40f, 248f, 24f);
 
-        urlField = MakeInputField(panel, "BackendUrlField", GetBackendUrl(), defaultBackendUrl, FsBody, 22f);
-        TopStrip((RectTransform)urlField.transform, 36, 36, 216, TouchMin);
+        urlField = MakeInputField(panel, "BackendUrlField", GetBackendUrl(), defaultBackendUrl, FsBody, 28,
+                                  new Vector4(30f, 8f, 30f, 8f), out urlRim);
+        TopStrip((RectTransform)urlField.transform, 36f, 36f, 280f, TouchMin);
         urlField.characterLimit = 200;
         urlField.contentType = TMP_InputField.ContentType.Custom;
         urlField.lineType = TMP_InputField.LineType.SingleLine;
@@ -772,25 +1053,32 @@ public class MainMenuController : MonoBehaviour
         urlField.keyboardType = TouchScreenKeyboardType.URL;
         urlField.characterValidation = TMP_InputField.CharacterValidation.None;
         urlField.onValidateInput = (text, index, c) => char.IsWhiteSpace(c) ? '\0' : c;
+        urlField.onSelect.AddListener(_ => SetUrlFocus(true));
+        urlField.onDeselect.AddListener(_ => SetUrlFocus(false));
 
         urlStatus = Txt(panel, "", FsLabel, ColMuted, TextAlignmentOptions.TopLeft, FontStyles.Normal, true, false);
-        TopStrip(urlStatus.rectTransform, 40, 40, 338, 60);
+        TopStrip(urlStatus.rectTransform, 40f, 40f, 404f, 56f);
 
         RectTransform row = NewRect("ConfigActions", panel);
-        TopStrip(row, 36, 36, 412, TouchMin);
+        TopStrip(row, 36f, 36f, 470f, TouchMin);
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
         hlg.spacing = 18f;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
         hlg.childForceExpandWidth = true;
         hlg.childForceExpandHeight = true;
-        MakeButton(row, "BtnSaveUrl", "SAVE", ColGreenDim, SaveBackendUrl, FsButton);
-        MakeButton(row, "BtnResetUrl", "RESET DEFAULT", ColPlate2, ResetBackendUrl, FsButton);
+        PrimaryButton(row, "BtnSaveUrl", "SAVE", ColEmerald, ColEmeraldHi, SaveBackendUrl, FsButton);
+        GhostButton(row, "BtnResetUrl", "RESET DEFAULT", ColText, ResetBackendUrl, FsButton);
 
-        Button cancel = MakeButton(panel, "BtnCloseConfig", "CLOSE", ColRedDim, CloseConfigModal, FsButton);
-        BottomStrip((RectTransform)cancel.transform, 250, 250, 30, TouchMin);
+        Button close = GhostButton(panel, "BtnCloseConfig", "CLOSE", ColMuted, CloseConfigModal, FsButton);
+        BottomStrip((RectTransform)close.transform, 36f, 36f, 32f, TouchMin);
 
         configModal.root.SetActive(false);
+    }
+
+    void SetUrlFocus(bool on)
+    {
+        if (urlRim != null) urlRim.color = on ? WithA(ColCyanHi, 0.95f) : ColRimInput;
     }
 
     void RefreshConfigModal()
@@ -812,17 +1100,16 @@ public class MainMenuController : MonoBehaviour
         string url = NormalizeUrl(urlField.text);
         if (url == null)
         {
-            SetUrlStatus("Invalid URL. Use http://host:port or https://host (for example " + defaultBackendUrl + ").", ColRed);
-            ShowToast("INVALID SERVER URL", 2f, ColRed);
+            SetUrlStatus("Invalid URL. Use http://host:port or https://host (for example " + defaultBackendUrl + ").", ColCrimson);
+            ShowToast("INVALID SERVER URL", 2f, ColCrimson);
             return;
         }
         PlayerPrefs.SetString(BackendUrlPrefKey, url);
         PlayerPrefs.Save();
         urlField.SetTextWithoutNotify(url);
         PushBackendString(new[] { "backendUrl", "BackendUrl", "serverUrl", "ServerUrl", "baseUrl", "BaseUrl", "apiUrl", "ApiUrl" }, url);
-        SetUrlStatus("Saved: " + url, ColGreen);
-        RefreshFooter();
-        ShowToast("SERVER SET: " + HostOf(url), 2.2f, ColGreen);
+        SetUrlStatus("Saved: " + url, ColEmeraldHi);
+        ShowToast("SERVER SET: " + HostOf(url), 2.2f, ColEmerald);
     }
 
     void ResetBackendUrl()
@@ -891,7 +1178,6 @@ public class MainMenuController : MonoBehaviour
         if (string.IsNullOrEmpty(id)) return;   // keep the last valid ID while the field is empty
         activeTraineeId = id;
         PlayerPrefs.SetString(TraineeIdPrefKey, id);
-        if (operatorBadgeText != null) operatorBadgeText.text = "OPR  " + id;
     }
 
     void OnTraineeIdCommitted(string value)
@@ -901,11 +1187,10 @@ public class MainMenuController : MonoBehaviour
         activeTraineeId = id;
         operatorId = id;
         if (traineeField != null && traineeField.text != id) traineeField.SetTextWithoutNotify(id);
-        if (operatorBadgeText != null) operatorBadgeText.text = "OPR  " + id;
         PlayerPrefs.SetString(TraineeIdPrefKey, id);
         PlayerPrefs.Save();
         PushBackendString(new[] { "traineeId", "TraineeId", "operatorId", "OperatorId" }, id);
-        ShowToast("TRAINEE ID ACTIVE: " + id, 1.8f, ColGreen);
+        ShowToast("TRAINEE ID ACTIVE: " + id, 1.8f, ColEmerald);
     }
 
     void CommitTraineeIdNow()
@@ -964,12 +1249,20 @@ public class MainMenuController : MonoBehaviour
         bool blastOk = SceneAvailable(blastingSceneName);
 
         SetButton(s1Button, vrOk ? "SELECT DEPLOYMENT" : "SCENE NOT IN BUILD", vrOk);
-        s1Badge.text = vrOk ? "AVAILABLE" : "UNAVAILABLE";
-        s1Badge.color = vrOk ? ColGreen : ColRed;
+        SetAvailability(s1Badge, s1BadgeBg, vrOk);
 
         SetButton(s2Button, blastOk ? "START SCENARIO 02" : "SCENE NOT IN BUILD", blastOk);
-        s2Badge.text = blastOk ? "AVAILABLE" : "UNAVAILABLE";
-        s2Badge.color = blastOk ? ColGreen : ColRed;
+        SetAvailability(s2Badge, s2BadgeBg, blastOk);
+    }
+
+    static void SetAvailability(TextMeshProUGUI badge, Image bg, bool ok)
+    {
+        if (badge != null)
+        {
+            badge.text = ok ? "AVAILABLE" : "UNAVAILABLE";
+            badge.color = ok ? ColEmeraldHi : ColCrimson;
+        }
+        if (bg != null) bg.color = WithA(ok ? ColEmerald : ColCrimson, 0.14f);
     }
 
     void SetButton(Button b, string label, bool enabled)
@@ -985,36 +1278,55 @@ public class MainMenuController : MonoBehaviour
     // =================================================================
     void BuildToast(Transform parent)
     {
-        RectTransform toast = Plate("Toast", parent, new Color(0.051f, 0.059f, 0.071f, 0.97f), false, false);
-        BottomStrip(toast, 60, 60, 150, 88);
-        toastGroup = toast.gameObject.AddComponent<CanvasGroup>();
+        Glass g = MakeGlass("Toast", parent, 46, WithA(ColGlassDeep, 0.96f), new Color(1f, 1f, 1f, 0.16f), 0.30f, 1, false, false);
+        BottomStrip(g.rt, 70f, 70f, 260f, 92f);
+        toastGroup = g.rt.gameObject.AddComponent<CanvasGroup>();
         toastGroup.alpha = 0f;
         toastGroup.blocksRaycasts = false;
         toastGroup.interactable = false;
 
-        toastEdge = Plain("ToastEdge", toast, ColYellow);
-        LeftStrip(toastEdge.rectTransform, 0, 7, 12, 12);
+        toastHalo = NewImage("ToastHalo", g.rt, glowSprite, WithA(ColAmber, 0.30f));
+        Fixed(toastHalo.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(46f, 0f), new Vector2(64f, 64f));
+        toastEdge = NewImage("ToastDot", g.rt, circleSprite, ColAmber);
+        Fixed(toastEdge.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(46f, 0f), new Vector2(16f, 16f));
 
-        toastText = Txt(toast, "", FsBody, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true, false);
-        Fill(toastText.rectTransform, 26, 6, 22, 6);
+        toastText = Txt(g.rt, "", FsLabel + 1f, ColText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, true, false);
+        Fill(toastText.rectTransform, 76f, 6f, 30f, 6f);
     }
 
     void BuildFadeOverlay(Transform parent)
     {
-        Image fade = Plain("FadeOverlay", parent, new Color(0.012f, 0.016f, 0.020f, 1f));
+        Image fade = Plain("FadeOverlay", parent, ColObsidian);
         Fill(fade.rectTransform, 0, 0, 0, 0);
         fade.raycastTarget = true;
         fadeGroup = fade.gameObject.AddComponent<CanvasGroup>();
         fadeGroup.alpha = 1f;
         fadeGroup.blocksRaycasts = true;
 
-        fadeLabel = Txt(fade.transform, "", FsH1, ColYellow, TextAlignmentOptions.Center, FontStyles.Bold, false, true);
-        Fill(fadeLabel.rectTransform, 40, 0, 40, 0);
+        fadeLabel = Txt(fade.transform, "", FsH2, ColText, TextAlignmentOptions.Center, FontStyles.Bold, false, true);
+        fadeLabel.characterSpacing = 6f;
+        Fixed(fadeLabel.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 30f), new Vector2(800f, 50f));
+
+        RectTransform track = NewRect("LoadTrack", fade.transform);
+        Fixed(track, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, -26f), new Vector2(420f, 6f));
+        Image tr = NewImage("Track", track, FillSprite(3), new Color(1f, 1f, 1f, 0.10f));
+        tr.type = Image.Type.Sliced;
+        Fill(tr.rectTransform, 0, 0, 0, 0);
+        Image bar = NewImage("Bar", track, FillSprite(3), Color.white);
+        bar.type = Image.Type.Sliced;
+        SetGradient(bar, ColAmber, ColCyanHi, Vector2.right);
+        loadBar = bar.rectTransform;
+        loadBar.anchorMin = Vector2.zero;
+        loadBar.anchorMax = new Vector2(0f, 1f);
+        loadBar.offsetMin = Vector2.zero;
+        loadBar.offsetMax = Vector2.zero;
+        loadTrack = track.gameObject;
+        loadTrack.SetActive(false);
     }
 
     public void ShowToast(string message, float seconds = 2.2f)
     {
-        ShowToast(message, seconds, ColYellow);
+        ShowToast(message, seconds, ColAmber);
     }
 
     void ShowToast(string message, float seconds, Color accent)
@@ -1022,6 +1334,7 @@ public class MainMenuController : MonoBehaviour
         if (toastGroup == null) return;
         if (toastCo != null) StopCoroutine(toastCo);
         if (toastEdge != null) toastEdge.color = accent;
+        if (toastHalo != null) toastHalo.color = WithA(accent, 0.30f);
         toastCo = StartCoroutine(ToastRoutine(message, seconds));
     }
 
@@ -1041,10 +1354,10 @@ public class MainMenuController : MonoBehaviour
     IEnumerator IntroRoutine()
     {
         yield return null; // let layout settle one frame
-        StartCoroutine(FadeGroup(fadeGroup, 0f, 0.45f));
+        StartCoroutine(FadeGroup(fadeGroup, 0f, 0.5f));
         fadeGroup.blocksRaycasts = false;
         for (int i = 0; i < introGroups.Count; i++)
-            StartCoroutine(PopIn(introGroups[i], 0.12f + i * 0.09f));
+            StartCoroutine(PopIn(introGroups[i], 0.10f + i * 0.08f));
     }
 
     public void OnStartARMode()
@@ -1079,6 +1392,9 @@ public class MainMenuController : MonoBehaviour
     void OpenModeModal()
     {
         if (modeModal == null || loading) return;
+        int last = PlayerPrefs.GetInt(UseMarkerPrefKey, -1);
+        if (lastUsedStandard != null) lastUsedStandard.SetActive(last == 0);
+        if (lastUsedMarker != null) lastUsedMarker.SetActive(last == 1);
         OpenModalState(modeModal);
     }
 
@@ -1141,56 +1457,50 @@ public class MainMenuController : MonoBehaviour
         m.co = StartCoroutine(ModalAnim(m, false));
     }
 
+    // Open: fade in + scale spring with a soft overshoot. Close: quick ease-in.
     IEnumerator ModalAnim(ModalState m, bool open)
     {
-        const float dur = 0.18f;
-        float from = m.group.alpha;
-        float to = open ? 1f : 0f;
+        float dur = open ? 0.34f : 0.16f;
+        float fromA = m.group.alpha;
+        float toA = open ? 1f : 0f;
+        float fromS = open && fromA < 0.02f ? 0.90f : m.panel.localScale.x;
+        float toS = open ? 1f : 0.94f;
         for (float t = 0f; t < dur; t += Time.unscaledDeltaTime)
         {
             float k = Mathf.Clamp01(t / dur);
-            float e = 1f - (1f - k) * (1f - k);
-            m.group.alpha = Mathf.Lerp(from, to, e);
-            float s = open ? Mathf.Lerp(0.92f, 1f, e) : Mathf.Lerp(1f, 0.96f, e);
+            float s;
+            if (open)
+            {
+                m.group.alpha = Mathf.Lerp(fromA, toA, EaseOutCubic(Mathf.Clamp01(k * 1.8f)));
+                s = Mathf.LerpUnclamped(fromS, toS, EaseOutBack(k));
+            }
+            else
+            {
+                float e = k * k;
+                m.group.alpha = Mathf.Lerp(fromA, toA, e);
+                s = Mathf.Lerp(fromS, toS, e);
+            }
             m.panel.localScale = new Vector3(s, s, 1f);
             yield return null;
         }
-        m.group.alpha = to;
+        m.group.alpha = toA;
         m.panel.localScale = Vector3.one;
         if (!open) m.root.SetActive(false);
         m.co = null;
     }
 
-    ModalState NewModal(string name, Transform parent, float halfHeight, UnityEngine.Events.UnityAction onDimTap)
+    static float EaseOutCubic(float k)
     {
-        RectTransform root = NewRect(name, parent);
-        Fill(root, 0, 0, 0, 0);
-        ModalState m = new ModalState { name = name, root = root.gameObject };
-        m.group = root.gameObject.AddComponent<CanvasGroup>();
+        float x = 1f - k;
+        return 1f - x * x * x;
+    }
 
-        // Dim layer, tap to close.
-        Image dim = Plain("Dim", root, new Color(0f, 0f, 0f, 0.80f));
-        Fill(dim.rectTransform, 0, 0, 0, 0);
-        dim.raycastTarget = true;
-        Button dimBtn = dim.gameObject.AddComponent<Button>();
-        dimBtn.transition = Selectable.Transition.None;
-        dimBtn.targetGraphic = dim;
-        Navigation nav = dimBtn.navigation;
-        nav.mode = Navigation.Mode.None;
-        dimBtn.navigation = nav;
-        dimBtn.onClick.AddListener(onDimTap);
-
-        RectTransform panel = Plate("Panel", root, ColPlateDeep, true, true);
-        panel.anchorMin = new Vector2(0f, 0.5f);
-        panel.anchorMax = new Vector2(1f, 0.5f);
-        panel.offsetMin = new Vector2(32f, -halfHeight);
-        panel.offsetMax = new Vector2(-32f, halfHeight);
-        Rivets(panel, 16f);
-        m.panel = panel;
-
-        RawImage stripe = NewStripe("Stripe", panel, 12);
-        TopStrip(stripe.rectTransform, 20, 20, 12, 12);
-        return m;
+    static float EaseOutBack(float k)
+    {
+        const float c1 = 1.25f;
+        const float c3 = c1 + 1f;
+        float x = k - 1f;
+        return 1f + c3 * x * x * x + c1 * x * x;
     }
 
     bool SceneAvailable(string sceneName)
@@ -1204,7 +1514,7 @@ public class MainMenuController : MonoBehaviour
         if (!SceneAvailable(sceneName))
         {
             Debug.LogError("[MainMenu] Scene '" + sceneName + "' is not in Build Profiles.");
-            ShowToast("Scene '" + sceneName + "' is not in Build Profiles.", 3f, ColRed);
+            ShowToast("Scene '" + sceneName + "' is not in Build Profiles.", 3f, ColCrimson);
             return;
         }
         // Every drill reads the same key, so make sure the latest ID is on disk first.
@@ -1216,7 +1526,9 @@ public class MainMenuController : MonoBehaviour
     {
         loading = true;
         fadeGroup.blocksRaycasts = true;
-        fadeLabel.text = "LOADING...";
+        fadeLabel.text = "LOADING";
+        loadBar.anchorMax = new Vector2(0f, 1f);
+        loadTrack.SetActive(true);
         yield return FadeGroup(fadeGroup, 1f, 0.25f);
 
         AsyncOperation op = SceneManager.LoadSceneAsync(sceneName);
@@ -1224,12 +1536,17 @@ public class MainMenuController : MonoBehaviour
         {
             loading = false;
             fadeLabel.text = "";
+            loadTrack.SetActive(false);
             yield return FadeGroup(fadeGroup, 0f, 0.2f);
             fadeGroup.blocksRaycasts = false;
-            ShowToast("Could not load '" + sceneName + "'.", 3f, ColRed);
+            ShowToast("Could not load '" + sceneName + "'.", 3f, ColCrimson);
             yield break;
         }
-        while (!op.isDone) yield return null;
+        while (!op.isDone)
+        {
+            loadBar.anchorMax = new Vector2(Mathf.Clamp01(op.progress / 0.9f), 1f);
+            yield return null;
+        }
     }
 
     // =================================================================
@@ -1293,7 +1610,12 @@ public class MainMenuController : MonoBehaviour
         {
             PressFx fx = pressFx[i];
             if (fx.rt == null) { pressFx.RemoveAt(i); continue; }
-            if (!fx.rt.gameObject.activeInHierarchy) { fx.down = false; fx.k = 1f; fx.v = 0f; fx.rt.localScale = Vector3.one; continue; }
+            if (!fx.rt.gameObject.activeInHierarchy)
+            {
+                if (fx.k != 1f || fx.down) { fx.down = false; fx.k = 1f; fx.v = 0f; fx.rt.localScale = Vector3.one; }
+                continue;
+            }
+            if (!fx.down && fx.k == 1f && fx.v == 0f) continue;   // at rest: no transform writes
             float target = fx.down ? 0.96f : 1f;
             // Under-damped spring: crisp press, soft overshoot on release.
             fx.v += (target - fx.k) * 340f * dt;
@@ -1325,13 +1647,15 @@ public class MainMenuController : MonoBehaviour
     }
 
     // Cover-fit the background photo without stretching it, and keep the
-    // blueprint grid at a constant real-world cell size.
+    // dust / contour layers at a constant on-screen texel size.
     void FitBackground()
     {
         if (Screen.height <= 0 || Screen.width <= 0) return;
 
-        if (gridOverlay != null)
-            gridOverlay.uvRect = new Rect(0f, 0f, Screen.width / 128f, Screen.height / 128f);
+        contourTile  = new Vector2(Screen.width / 900f, Screen.height / 900f);
+        dustFarTile  = new Vector2(Screen.width / 256f, Screen.height / 256f);
+        dustNearTile = new Vector2(Screen.width / 512f, Screen.height / 512f);
+        ApplyDrift(Time.unscaledTime);
 
         if (backgroundPhoto == null || backgroundTexture == null) return;
         float screenAspect = Screen.width / (float)Screen.height;
@@ -1348,6 +1672,17 @@ public class MainMenuController : MonoBehaviour
             uv.y = (1f - uv.height) * 0.5f;
         }
         backgroundPhoto.uvRect = uv;
+    }
+
+    // Slow UV drift of the tileable backdrop layers (offsets wrap at 1, seamless).
+    void ApplyDrift(float t)
+    {
+        if (contourLayer != null)
+            contourLayer.uvRect = new Rect(Mathf.Repeat(t * 0.0030f, 1f), Mathf.Repeat(t * -0.0018f, 1f), contourTile.x, contourTile.y);
+        if (dustFar != null)
+            dustFar.uvRect = new Rect(Mathf.Repeat(t * 0.0040f, 1f), Mathf.Repeat(t * 0.0070f, 1f), dustFarTile.x, dustFarTile.y);
+        if (dustNear != null)
+            dustNear.uvRect = new Rect(Mathf.Repeat(0.37f - t * 0.0055f, 1f), Mathf.Repeat(t * 0.0120f, 1f), dustNearTile.x, dustNearTile.y);
     }
 
     RectTransform NewRect(string name, Transform parent)
@@ -1384,15 +1719,6 @@ public class MainMenuController : MonoBehaviour
         rt.offsetMax = new Vector2(-r, bottom + h);
     }
 
-    // full height strip on the left edge
-    static void LeftStrip(RectTransform rt, float l, float w, float top, float bottom)
-    {
-        rt.anchorMin = new Vector2(0f, 0f);
-        rt.anchorMax = new Vector2(0f, 1f);
-        rt.offsetMin = new Vector2(l, bottom);
-        rt.offsetMax = new Vector2(l + w, -top);
-    }
-
     // fixed size element pinned to an anchor point
     static void Fixed(RectTransform rt, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size)
     {
@@ -1401,6 +1727,12 @@ public class MainMenuController : MonoBehaviour
         rt.pivot = pivot;
         rt.anchoredPosition = pos;
         rt.sizeDelta = size;
+    }
+
+    static Color WithA(Color c, float a)
+    {
+        c.a = a;
+        return c;
     }
 
     // =================================================================
@@ -1422,68 +1754,102 @@ public class MainMenuController : MonoBehaviour
         return img;
     }
 
-    Image Panel(string name, Transform parent, Color color, bool raycast)
+    void SetGradient(Graphic g, Color from, Color to, Vector2 dir)
     {
-        Image img = Plain(name, parent, color);
-        img.sprite = roundSprite;
-        img.type = Image.Type.Sliced;
-        img.raycastTarget = raycast;
-        return img;
+        MenuGradient mg = g.gameObject.AddComponent<MenuGradient>();
+        mg.Configure(from, to, dir);
     }
 
-    // Matte graphite plate: rounded base + milled grain + machined bevel edge
-    // (+ optional brighter top light-catch). The single building block that
-    // gives the console its industrial look.
-    RectTransform Plate(string name, Transform parent, Color baseColor, bool raycast, bool topHighlight)
-    {
-        Image img = Panel(name, parent, baseColor, raycast);
-        RectTransform rt = img.rectTransform;
-
-        RectTransform grain = NewRect("Grain", rt);
-        Fill(grain, 5, 5, 5, 5);
-        RawImage metal = grain.gameObject.AddComponent<RawImage>();
-        metal.texture = brushedTex;
-        metal.uvRect = new Rect(0f, 0f, 3f, 1f); // streaks run horizontally, tile across
-        metal.color = new Color(1f, 1f, 1f, metalStrength);
-        metal.raycastTarget = false;
-
-        Image edge = NewImage("Edge", rt, outlineSprite, ColEdge);
-        edge.type = Image.Type.Sliced;
-        Fill(edge.rectTransform, 0, 0, 0, 0);
-
-        if (topHighlight)
-        {
-            Image hi = Plain("TopLight", rt, ColEdgeHi);
-            TopStrip(hi.rectTransform, 16, 16, 2, 2);
-        }
-        return rt;
-    }
-
-    // Four machined rivet heads, one per corner. Pure decoration, no cost.
-    void Rivets(RectTransform plate, float inset)
-    {
-        Vector2[] anchors =
-        {
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 0f), new Vector2(1f, 0f)
-        };
-        for (int i = 0; i < anchors.Length; i++)
-        {
-            float sx = anchors[i].x < 0.5f ? inset : -inset;
-            float sy = anchors[i].y < 0.5f ? inset : -inset;
-            Image r = NewImage("Rivet", plate, circleSprite, new Color(1f, 1f, 1f, 0.16f));
-            Fixed(r.rectTransform, anchors[i], new Vector2(0.5f, 0.5f), new Vector2(sx, sy), new Vector2(7f, 7f));
-        }
-    }
-
-    RawImage NewStripe(string name, Transform parent, float height)
+    // Frosted glass surface: soft shadow backplates, rounded fill, optional
+    // frost grain, top-edge specular gradient and a 1.5 px rim.
+    // shadow: 0 none, 1 contact only, 2 contact + ambient.
+    Glass MakeGlass(string name, Transform parent, int radius, Color fill, Color rim, float specAlpha,
+                    int shadow, bool grain, bool raycast)
     {
         RectTransform rt = NewRect(name, parent);
-        RawImage ri = rt.gameObject.AddComponent<RawImage>();
-        ri.texture = stripeTex;
-        ri.uvRect = new Rect(0f, 0f, 34f, height / 32f);
-        ri.color = new Color(1f, 1f, 1f, 0.92f);
-        ri.raycastTarget = false;
-        return ri;
+        if (shadow > 0) AddShadow(rt, shadow);
+
+        Glass g = new Glass { rt = rt };
+        g.fill = NewImage("Fill", rt, FillSprite(radius), fill);
+        g.fill.type = Image.Type.Sliced;
+        g.fill.raycastTarget = raycast;
+        Fill(g.fill.rectTransform, 0, 0, 0, 0);
+
+        if (grain && frostTex != null && metalStrength > 0.001f)
+        {
+            RectTransform gr = NewRect("FrostGrain", rt);
+            float ins = radius * 0.3f;
+            Fill(gr, ins, ins, ins, ins);
+            RawImage ri = gr.gameObject.AddComponent<RawImage>();
+            ri.texture = frostTex;
+            ri.uvRect = new Rect(0f, 0f, 7f, 4f);
+            ri.color = new Color(1f, 1f, 1f, metalStrength * 0.30f);
+            ri.raycastTarget = false;
+        }
+
+        if (specAlpha > 0f)
+        {
+            Image spec = NewImage("Specular", rt, SpecSprite(radius), new Color(1f, 1f, 1f, specAlpha));
+            spec.type = Image.Type.Sliced;
+            Fill(spec.rectTransform, 0, 0, 0, 0);
+        }
+
+        g.rim = NewImage("Rim", rt, RimSprite(radius), rim);
+        g.rim.type = Image.Type.Sliced;
+        Fill(g.rim.rectTransform, 0, 0, 0, 0);
+        return g;
+    }
+
+    // Layered soft alpha quads from the SDF shadow sprite.
+    void AddShadow(RectTransform rt, int level)
+    {
+        if (level >= 2)
+        {
+            Image amb = NewImage("ShadowAmbient", rt, shadowSprite, new Color(0f, 0f, 0f, 0.42f));
+            amb.type = Image.Type.Sliced;
+            amb.pixelsPerUnitMultiplier = 1.1f;
+            ShadowRect(amb.rectTransform, 22f, 18f);
+        }
+        Image contact = NewImage("ShadowContact", rt, shadowSprite, new Color(0f, 0f, 0f, 0.50f));
+        contact.type = Image.Type.Sliced;
+        contact.pixelsPerUnitMultiplier = 2f;
+        ShadowRect(contact.rectTransform, 10f, 6f);
+    }
+
+    // Grow the rect by `spread` on every side and drop it by `drop`.
+    static void ShadowRect(RectTransform rt, float spread, float drop)
+    {
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = new Vector2(-spread, -spread - drop);
+        rt.offsetMax = new Vector2(spread, spread - drop);
+    }
+
+    // Small glass pill sized to its text. dot.a == 0 means no leading dot.
+    RectTransform MicroPill(Transform parent, string name, string text, Color fill, Color rim, Color dot,
+                            Color textColor, float height, float fontSize)
+    {
+        int r = Mathf.RoundToInt(height * 0.5f);
+        Glass g = MakeGlass(name, parent, r, fill, rim, 0f, 0, false, false);
+        bool hasDot = dot.a > 0.01f;
+        float padL = hasDot ? height * 0.5f + 12f : height * 0.5f;
+        float padR = height * 0.5f;
+        if (hasDot)
+        {
+            Image d = NewImage("Dot", g.rt, circleSprite, dot);
+            Fixed(d.rectTransform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(height * 0.5f, 0f), new Vector2(8f, 8f));
+        }
+        TextMeshProUGUI t = Txt(g.rt, text, fontSize, textColor, TextAlignmentOptions.MidlineLeft, FontStyles.Bold, false, true);
+        t.characterSpacing = 3f;
+        Fill(t.rectTransform, padL, 0f, padR - 6f, 0f);
+        float w = Mathf.Ceil(t.GetPreferredValues(text).x) + padL + padR + 4f;
+        g.rt.sizeDelta = new Vector2(w, height);
+        return g.rt;
+    }
+
+    RectTransform AccentPill(Transform parent, string name, string text, Color acc, Color accHi, float height, float fontSize)
+    {
+        return MicroPill(parent, name, text, WithA(acc, 0.13f), WithA(acc, 0.45f), accHi, accHi, height, fontSize);
     }
 
     TextMeshProUGUI Txt(Transform parent, string text, float size, Color color,
@@ -1502,29 +1868,65 @@ public class MainMenuController : MonoBehaviour
         t.overflowMode = TextOverflowModes.Ellipsis;
         if (autoFit)
         {
-            // Tight range: shrink to fit a narrow plate, never to unreadable.
+            // Tight range: shrink to fit a narrow surface, never to unreadable.
             t.enableAutoSizing = true;
             t.fontSizeMax = size;
-            t.fontSizeMin = Mathf.Max(14f, size * 0.78f);
+            t.fontSizeMin = Mathf.Max(13f, size * 0.78f);
         }
         return t;
     }
 
-    Button MakeButton(Transform parent, string name, string label, Color bg,
-                      UnityEngine.Events.UnityAction onClick, float fontSize)
+    // Full-width high-contrast CTA: amber / cyan / emerald gradient, ink label,
+    // arrow glyph, moving sheen and the 0.96x press spring.
+    Button PrimaryButton(Transform parent, string name, string label, Color from, Color to,
+                         UnityEngine.Events.UnityAction onClick, float fontSize)
     {
-        RectTransform rt = Plate(name, parent, bg, true, true);
-        Image img = rt.GetComponent<Image>();
-        Button btn = rt.gameObject.AddComponent<Button>();
-        btn.targetGraphic = img;
+        Glass g = MakeGlass(name, parent, 28, Color.white, new Color(1f, 1f, 1f, 0.30f), 0.60f, 1, false, true);
+        SetGradient(g.fill, from, to, Vector2.right);
+
+        RectTransform sr = NewRect("Sheen", g.rt);
+        Fill(sr, 10f, 5f, 10f, 5f);
+        RawImage sheen = sr.gameObject.AddComponent<RawImage>();
+        sheen.texture = sheenTex;
+        sheen.color = new Color(1f, 1f, 1f, 0.38f);
+        sheen.uvRect = new Rect(-2f, 0f, 1f, 1f);
+        sheen.raycastTarget = false;
+        sheens.Add(sheen);
+
+        TextMeshProUGUI t = Txt(g.rt, label, fontSize, ColInk, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        t.characterSpacing = 2f;
+        Fill(t.rectTransform, 56f, 6f, 56f, 6f);
+
+        Image arrow = NewImage("Arrow", g.rt, iconArrow, WithA(ColInk, 0.85f));
+        arrow.preserveAspect = true;
+        Fixed(arrow.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-30f, 0f), new Vector2(34f, 34f));
+
+        return FinishButton(g, onClick);
+    }
+
+    // Secondary glass button (CANCEL / CLOSE / RESET DEFAULT).
+    Button GhostButton(Transform parent, string name, string label, Color labelColor,
+                       UnityEngine.Events.UnityAction onClick, float fontSize)
+    {
+        Glass g = MakeGlass(name, parent, 28, ColGlassHi, new Color(1f, 1f, 1f, 0.16f), 0.26f, 0, false, true);
+        TextMeshProUGUI t = Txt(g.rt, label, fontSize, labelColor, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
+        t.characterSpacing = 3f;
+        Fill(t.rectTransform, 20f, 6f, 20f, 6f);
+        return FinishButton(g, onClick);
+    }
+
+    Button FinishButton(Glass g, UnityEngine.Events.UnityAction onClick)
+    {
+        Button btn = g.rt.gameObject.AddComponent<Button>();
+        btn.targetGraphic = g.fill;
         btn.transition = Selectable.Transition.ColorTint;
 
         ColorBlock cb = btn.colors;
         cb.normalColor = Color.white;
-        cb.highlightedColor = new Color(1.0f, 1.0f, 1.0f, 1f);
-        cb.pressedColor = new Color(0.74f, 0.74f, 0.74f, 1f);
+        cb.highlightedColor = Color.white;
+        cb.pressedColor = new Color(0.80f, 0.80f, 0.80f, 1f);
         cb.selectedColor = Color.white;
-        cb.disabledColor = new Color(0.42f, 0.42f, 0.42f, 0.70f);
+        cb.disabledColor = new Color(0.45f, 0.45f, 0.45f, 0.60f);
         cb.colorMultiplier = 1f;
         cb.fadeDuration = 0.07f;
         btn.colors = cb;
@@ -1535,28 +1937,27 @@ public class MainMenuController : MonoBehaviour
 
         if (onClick != null) btn.onClick.AddListener(onClick);
 
-        TextMeshProUGUI t = Txt(rt, label, fontSize, Color.white, TextAlignmentOptions.Center, FontStyles.Bold, true, true);
-        Fill(t.rectTransform, 16, 6, 16, 6);
-
         // Minimum touch target: never shorter than 48 dp, whatever the parent layout does.
-        LayoutElement le = rt.gameObject.AddComponent<LayoutElement>();
+        LayoutElement le = g.rt.gameObject.AddComponent<LayoutElement>();
         le.minHeight = TouchMin;
 
         AttachPressFx(btn);
         return btn;
     }
 
-    // Procedural TMP_InputField (no prefab): plate background, masked text area, placeholder.
-    TMP_InputField MakeInputField(Transform parent, string name, string value, string placeholder, float fontSize, float leftInset)
+    // Procedural TMP_InputField (no prefab) on a glass pill.
+    // pad = (left, bottom, right, top) insets of the text viewport.
+    TMP_InputField MakeInputField(Transform parent, string name, string value, string placeholder, float fontSize,
+                                  int radius, Vector4 pad, out Image rim)
     {
-        RectTransform rt = Plate(name, parent, ColInput, true, false);
-        Image bg = rt.GetComponent<Image>();
+        Glass g = MakeGlass(name, parent, radius, new Color(0.024f, 0.035f, 0.055f, 0.78f), ColRimInput, 0.22f, 1, false, true);
+        rim = g.rim;
 
-        RectTransform area = NewRect("Text Area", rt);
-        Fill(area, leftInset, 8, 22, 8);
+        RectTransform area = NewRect("Text Area", g.rt);
+        Fill(area, pad.x, pad.y, pad.z, pad.w);
         area.gameObject.AddComponent<RectMask2D>();
 
-        TextMeshProUGUI ph = Txt(area, placeholder, fontSize, ColMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Italic, false, true);
+        TextMeshProUGUI ph = Txt(area, placeholder, fontSize, ColFaint, TextAlignmentOptions.MidlineLeft, FontStyles.Italic, false, true);
         Fill(ph.rectTransform, 0, 0, 0, 0);
         ph.overflowMode = TextOverflowModes.Overflow;
 
@@ -1565,8 +1966,8 @@ public class MainMenuController : MonoBehaviour
         txt.overflowMode = TextOverflowModes.Overflow;
         txt.richText = false;
 
-        TMP_InputField f = rt.gameObject.AddComponent<TMP_InputField>();
-        f.targetGraphic = bg;
+        TMP_InputField f = g.rt.gameObject.AddComponent<TMP_InputField>();
+        f.targetGraphic = g.fill;
         f.textViewport = area;
         f.textComponent = txt;
         f.placeholder = ph;
@@ -1574,17 +1975,17 @@ public class MainMenuController : MonoBehaviour
         f.pointSize = fontSize;
         f.richText = false;
         f.customCaretColor = true;
-        f.caretColor = ColYellow;
+        f.caretColor = ColAmberHi;
         f.caretWidth = 3;
-        f.selectionColor = new Color(0.988f, 0.780f, 0.129f, 0.35f);
+        f.selectionColor = WithA(ColAmber, 0.35f);
         Navigation nav = f.navigation;
         nav.mode = Navigation.Mode.None;
         f.navigation = nav;
         ColorBlock cb = f.colors;
         cb.normalColor = Color.white;
         cb.highlightedColor = Color.white;
-        cb.selectedColor = new Color(1f, 0.97f, 0.88f, 1f);
-        cb.pressedColor = new Color(0.85f, 0.85f, 0.85f, 1f);
+        cb.selectedColor = Color.white;
+        cb.pressedColor = new Color(0.88f, 0.88f, 0.88f, 1f);
         f.colors = cb;
         f.SetTextWithoutNotify(value ?? "");
         return f;
@@ -1607,16 +2008,15 @@ public class MainMenuController : MonoBehaviour
     IEnumerator PopIn(CanvasGroup g, float delay)
     {
         g.alpha = 0f;
-        g.transform.localScale = Vector3.one * 0.94f;
+        g.transform.localScale = Vector3.one * 0.95f;
         for (float w = 0f; w < delay; w += Time.unscaledDeltaTime) yield return null;
 
-        const float dur = 0.35f;
+        const float dur = 0.42f;
         for (float t = 0f; t < dur; t += Time.unscaledDeltaTime)
         {
             float k = Mathf.Clamp01(t / dur);
-            float e = 1f - (1f - k) * (1f - k) * (1f - k);
-            g.alpha = e;
-            float s = Mathf.Lerp(0.94f, 1f, e);
+            g.alpha = EaseOutCubic(Mathf.Clamp01(k * 1.5f));
+            float s = Mathf.LerpUnclamped(0.95f, 1f, EaseOutBack(k));
             g.transform.localScale = new Vector3(s, s, 1f);
             yield return null;
         }
@@ -1625,68 +2025,642 @@ public class MainMenuController : MonoBehaviour
     }
 
     // =================================================================
-    //  PROCEDURAL ART (no image assets needed)
+    //  PROCEDURAL ART (no image assets; everything tracked for OnDestroy)
     // =================================================================
-    // Signed distance to a rounded rectangle centred in a size x size box.
-    static float RoundRectSdf(float x, float y, float size, float radius)
+    void BuildArt()
     {
+        bgTex      = MakeBackdropTexture();
+        dustTex    = MakeDustTexture();
+        contourTex = showBlueprintGrid ? MakeContourTexture() : null;
+        frostTex   = MakeFrostTexture();
+        sheenTex   = MakeSheenTexture();
+
+        shadowSprite      = MakeShadowSprite();
+        glowSprite        = MakeGlowSprite();
+        circleSprite      = MakeCircleSprite(false);
+        ringSprite        = MakeCircleSprite(true);
+        squircleSprite    = MakeSquircleSprite(0f);
+        squircleRimSprite = MakeSquircleSprite(3f);
+
+        iconAR       = MakeArIcon();
+        iconVR       = MakeVrIcon();
+        iconPencil   = MakePencilIcon();
+        iconGear     = MakeGearIcon();
+        iconArrow    = MakeArrowIcon();
+        iconCheck    = MakeCheckIcon();
+        iconBlast    = MakeBlastIcon();
+        iconJoystick = MakeJoystickIcon();
+        iconMarker   = MakeMarkerIcon();
+    }
+
+    Texture2D NewTexture(int w, int h, TextureWrapMode wrap, string name, bool mips)
+    {
+        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, mips);
+        tex.name = name + " (runtime)";
+        tex.wrapMode = wrap;
+        tex.filterMode = FilterMode.Bilinear;
+        runtimeTextures.Add(tex);
+        return tex;
+    }
+
+    // Upload pixels and drop the CPU copy (textures are never read back).
+    static void Upload(Texture2D tex, Color32[] px, bool mips)
+    {
+        tex.SetPixels32(px);
+        tex.Apply(mips, true);
+    }
+
+    Sprite NewSprite(Texture2D tex, float border)
+    {
+        Sprite s = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f, 0,
+                                 SpriteMeshType.FullRect, new Vector4(border, border, border, border));
+        s.name = tex.name;
+        runtimeSprites.Add(s);
+        return s;
+    }
+
+    Sprite IconSprite(IconCanvas ic, string name)
+    {
+        Texture2D tex = NewTexture(ic.size, ic.size, TextureWrapMode.Clamp, name, true);
+        Upload(tex, ic.ToPixels(), true);
+        return NewSprite(tex, 0f);
+    }
+
+    Sprite FillSprite(int r) { return RoundSprite(r, 0); }
+    Sprite RimSprite(int r)  { return RoundSprite(r, 1); }
+    Sprite SpecSprite(int r) { return RoundSprite(r, 2); }
+
+    // Pixel-exact rounded rectangle of corner radius r, 9-sliced (border r + 1),
+    // drawn 1:1 so rims stay 1.5 px crisp at any card size.
+    // mode 0 = fill, 1 = 1.5 px rim, 2 = top-edge specular (rim + inner glow fading down).
+    Sprite RoundSprite(int r, int mode)
+    {
+        r = Mathf.Max(2, r);
+        Dictionary<int, Sprite> cache = mode == 0 ? fillSprites : (mode == 1 ? rimSprites : specSprites);
+        Sprite cached;
+        if (cache.TryGetValue(r, out cached)) return cached;
+
+        int size = 2 * r + 4;
+        Texture2D tex = NewTexture(size, size, TextureWrapMode.Clamp, "GlassR" + r + "M" + mode, false);
+        Color32[] px = new Color32[size * size];
         float half = size * 0.5f;
-        float dx = Mathf.Max(Mathf.Abs(x - half) - (half - radius), 0f);
-        float dy = Mathf.Max(Mathf.Abs(y - half) - (half - radius), 0f);
-        float inside = Mathf.Min(Mathf.Max(Mathf.Abs(x - half) - (half - radius),
-                                           Mathf.Abs(y - half) - (half - radius)), 0f);
-        return Mathf.Sqrt(dx * dx + dy * dy) + inside - radius;
-    }
-
-    // Anti-aliased rounded rectangle. border > 0 makes it 9-sliceable.
-    static Sprite MakeRoundSprite(int size, int radius, int border)
-    {
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.name = "MenuRound (runtime)";
-        tex.wrapMode = TextureWrapMode.Clamp;
-        tex.filterMode = FilterMode.Bilinear;
-        Color32[] px = new Color32[size * size];
+        Vector2 c = new Vector2(half, half);
         for (int y = 0; y < size; y++)
         {
+            float vy = (y + 0.5f) / size;
+            float top = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.48f, 1f, vy));
             for (int x = 0; x < size; x++)
             {
-                float d = RoundRectSdf(x + 0.5f, y + 0.5f, size, radius);
-                byte a = (byte)(Mathf.Clamp01(0.5f - d) * 255f);
-                px[y * size + x] = new Color32(255, 255, 255, a);
+                float d = RoundRectDist(new Vector2(x + 0.5f, y + 0.5f), c, c, r);
+                float a;
+                if (mode == 0)
+                {
+                    a = Mathf.Clamp01(0.5f - d);
+                }
+                else if (mode == 1)
+                {
+                    a = Mathf.Clamp01(Mathf.Min(0.5f - d, d + RimWidth + 0.5f));
+                }
+                else
+                {
+                    float edge = Mathf.Clamp01(Mathf.Min(0.5f - d, d + 2.5f));
+                    float inner = d < 0f ? Mathf.Clamp01(1f + d / 7f) * 0.35f : 0f;
+                    a = Mathf.Max(edge, inner) * top * top;
+                }
+                px[y * size + x] = new Color32(255, 255, 255, ToByte(a));
             }
         }
-        tex.SetPixels32(px);
-        tex.Apply(false, false);
-        Vector4 b = new Vector4(border, border, border, border);
-        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
-                             SpriteMeshType.FullRect, b);
+        Upload(tex, px, false);
+        Sprite s = NewSprite(tex, r + 1);
+        cache[r] = s;
+        return s;
     }
 
-    // Crisp machined edge: a rounded-rectangle outline of the given thickness.
-    static Sprite MakeOutlineSprite(int size, int radius, float thickness, int border)
+    // Soft SDF drop shadow: solid core, 44 px smooth falloff, 9-sliced.
+    Sprite MakeShadowSprite()
     {
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.name = "MenuOutline (runtime)";
-        tex.wrapMode = TextureWrapMode.Clamp;
-        tex.filterMode = FilterMode.Bilinear;
-        Color32[] px = new Color32[size * size];
-        for (int y = 0; y < size; y++)
+        const int n = 128;
+        const float blur = 44f;
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Clamp, "GlassShadow", false);
+        Color32[] px = new Color32[n * n];
+        Vector2 c = new Vector2(n * 0.5f, n * 0.5f);
+        Vector2 core = new Vector2(20f, 20f);
+        for (int y = 0; y < n; y++)
         {
-            for (int x = 0; x < size; x++)
+            for (int x = 0; x < n; x++)
             {
-                float d = RoundRectSdf(x + 0.5f, y + 0.5f, size, radius);
-                float a = Mathf.Clamp01(Mathf.Min(0.5f - d, d + thickness + 0.5f));
-                px[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+                float d = RoundRectDist(new Vector2(x + 0.5f, y + 0.5f), c, core, 16f);
+                float a = d <= 0f ? 1f : 1f - Mathf.Clamp01(d / blur);
+                a = a * a * (3f - 2f * a);
+                px[y * n + x] = new Color32(255, 255, 255, ToByte(a * a));
             }
         }
-        tex.SetPixels32(px);
-        tex.Apply(false, false);
-        Vector4 b = new Vector4(border, border, border, border);
-        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
-                             SpriteMeshType.FullRect, b);
+        Upload(tex, px, false);
+        return NewSprite(tex, 63f);
     }
 
-    // Deterministic 2D hash, 0..1 (same generator style as the drill scene).
+    // Radial volumetric glow.
+    Sprite MakeGlowSprite()
+    {
+        const int n = 128;
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Clamp, "GlassGlow", true);
+        Color32[] px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                float dx = x + 0.5f - n * 0.5f, dy = y + 0.5f - n * 0.5f;
+                float a = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy) / (n * 0.5f - 1f));
+                a = a * a * (3f - 2f * a);
+                px[y * n + x] = new Color32(255, 255, 255, ToByte(a * a));
+            }
+        }
+        Upload(tex, px, true);
+        return NewSprite(tex, 0f);
+    }
+
+    Sprite MakeCircleSprite(bool ring)
+    {
+        IconCanvas ic = new IconCanvas(64);
+        if (ring) ic.Ring(V(32f, 32f), 27f, 4f, 1f);
+        else ic.Disc(V(32f, 32f), 30f, 1f);
+        return IconSprite(ic, ring ? "GlassRing" : "GlassCircle");
+    }
+
+    // Superellipse (squircle) badge, filled or as a rim of the given stroke.
+    Sprite MakeSquircleSprite(float stroke)
+    {
+        const int n = 128;
+        const float exponent = 5f;
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Clamp, stroke > 0f ? "SquircleRim" : "Squircle", true);
+        Color32[] px = new Color32[n * n];
+        float half = n * 0.5f;
+        float ext = half - 3f;
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                float u = Mathf.Abs(x + 0.5f - half) / ext;
+                float v = Mathf.Abs(y + 0.5f - half) / ext;
+                float f = Mathf.Pow(Mathf.Pow(u, exponent) + Mathf.Pow(v, exponent), 1f / exponent);
+                float d = (f - 1f) * ext;
+                float a = stroke <= 0f ? Mathf.Clamp01(0.5f - d) : Mathf.Clamp01(Mathf.Min(0.5f - d, d + stroke + 0.5f));
+                px[y * n + x] = new Color32(255, 255, 255, ToByte(a));
+            }
+        }
+        Upload(tex, px, true);
+        return NewSprite(tex, 0f);
+    }
+
+    // Obsidian gradient #06090E (bottom) -> #0B111A (top) with a soft vignette and dither.
+    Texture2D MakeBackdropTexture()
+    {
+        const int w = 64, h = 128;
+        Texture2D tex = NewTexture(w, h, TextureWrapMode.Clamp, "MenuObsidian", false);
+        Color top = new Color(0.043f, 0.067f, 0.102f, 1f);
+        Color bottom = new Color(0.024f, 0.035f, 0.055f, 1f);
+        Color32[] px = new Color32[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            float t = y / (float)(h - 1);
+            Color baseC = Color.Lerp(bottom, top, Mathf.SmoothStep(0f, 1f, t));
+            for (int x = 0; x < w; x++)
+            {
+                float dx = (x / (float)(w - 1) - 0.5f) * 1.25f;
+                float dy = t - 0.62f;
+                float vig = Mathf.Clamp01(1f - (dx * dx + dy * dy) * 1.35f);
+                float k = Mathf.Lerp(0.70f, 1.08f, vig);
+                float dither = (Hash(x, y, 5) - 0.5f) / 255f;
+                px[y * w + x] = new Color32(ToByte(baseC.r * k + dither), ToByte(baseC.g * k + dither),
+                                            ToByte(baseC.b * k + dither), 255);
+            }
+        }
+        Upload(tex, px, false);
+        return tex;
+    }
+
+    // Tileable floating dust motes (+ a few soft bokeh blobs).
+    Texture2D MakeDustTexture()
+    {
+        const int n = 256;
+        float[] acc = new float[n * n];
+        for (int i = 0; i < 110; i++)
+        {
+            float cx = Hash(i, 1, 71) * n, cy = Hash(i, 2, 71) * n;
+            bool bokeh = i < 8;
+            float r = bokeh ? 5f + 5f * Hash(i, 3, 71) : 0.6f + 1.9f * Hash(i, 3, 71) * Hash(i, 4, 71);
+            float inten = bokeh ? 0.10f + 0.08f * Hash(i, 5, 71) : 0.25f + 0.75f * Hash(i, 5, 71);
+            int ext = Mathf.CeilToInt(r + 2f);
+            int ix = Mathf.FloorToInt(cx), iy = Mathf.FloorToInt(cy);
+            for (int oy = -ext; oy <= ext; oy++)
+            {
+                for (int ox = -ext; ox <= ext; ox++)
+                {
+                    int sx = ix + ox, sy = iy + oy;
+                    float dx = sx + 0.5f - cx, dy = sy + 0.5f - cy;
+                    float val = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy) / (r + 1f));
+                    val = val * val * inten;
+                    int wx = ((sx % n) + n) % n, wy = ((sy % n) + n) % n;
+                    int idx = wy * n + wx;
+                    if (val > acc[idx]) acc[idx] = val;
+                }
+            }
+        }
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Repeat, "MenuDust", false);
+        Color32[] px = new Color32[n * n];
+        for (int i = 0; i < px.Length; i++) px[i] = new Color32(255, 255, 255, ToByte(acc[i]));
+        Upload(tex, px, false);
+        return tex;
+    }
+
+    // Tileable radar / topographic contour lines from a periodic height field.
+    Texture2D MakeContourTexture()
+    {
+        const int n = 256;
+        const float levels = 7f;
+        const float tau = 6.2831853f;
+        float[] f = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                f[y * n + x] = 0.50f * Mathf.Sin(tau * u + 1.3f)
+                             + 0.45f * Mathf.Sin(tau * v + 0.4f)
+                             + 0.35f * Mathf.Sin(tau * (u + v) + 2.1f)
+                             + 0.25f * Mathf.Sin(tau * (2f * u - v) + 0.7f)
+                             + 0.20f * Mathf.Sin(tau * (u + 2f * v) + 4.0f)
+                             + 0.12f * Mathf.Sin(tau * (3f * u + v) + 1.9f);
+            }
+        }
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Repeat, "MenuContours", false);
+        Color32[] px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            int yd = (y + n - 1) % n, yu = (y + 1) % n;
+            for (int x = 0; x < n; x++)
+            {
+                int xl = (x + n - 1) % n, xr = (x + 1) % n;
+                float gx = (f[y * n + xr] - f[y * n + xl]) * 0.5f;
+                float gy = (f[yu * n + x] - f[yd * n + x]) * 0.5f;
+                float g = Mathf.Sqrt(gx * gx + gy * gy) * levels;
+                float lv = f[y * n + x] * levels;
+                float nearest = Mathf.Round(lv);
+                float dist = Mathf.Abs(lv - nearest) / Mathf.Max(g, 0.0001f);
+                float a = Mathf.Clamp01(1.1f - dist);
+                int li = Mathf.RoundToInt(nearest);
+                bool major = ((li % 4) + 4) % 4 == 0;
+                px[y * n + x] = new Color32(255, 255, 255, ToByte(a * (major ? 1f : 0.42f)));
+            }
+        }
+        Upload(tex, px, false);
+        return tex;
+    }
+
+    // Fine frosted-glass grain (tileable).
+    Texture2D MakeFrostTexture()
+    {
+        const int n = 64;
+        Texture2D tex = NewTexture(n, n, TextureWrapMode.Repeat, "GlassFrost", false);
+        Color32[] px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                float h = Hash(x, y, 23);
+                px[y * n + x] = new Color32(255, 255, 255, ToByte(h * h * 0.9f));
+            }
+        }
+        Upload(tex, px, false);
+        return tex;
+    }
+
+    // Diagonal soft light band for the CTA sheen (transparent edges, clamp-sampled).
+    Texture2D MakeSheenTexture()
+    {
+        const int w = 128, h = 32;
+        Texture2D tex = NewTexture(w, h, TextureWrapMode.Clamp, "CtaSheen", false);
+        Color32[] px = new Color32[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            float v = (y + 0.5f) / h;
+            float vert = Mathf.Pow(Mathf.Sin(Mathf.PI * v), 0.6f);
+            for (int x = 0; x < w; x++)
+            {
+                float u = (x + 0.5f) / w;
+                float s = (u + (v - 0.5f) * 0.25f - 0.5f) / 0.07f;
+                float band = Mathf.Exp(-s * s);
+                px[y * w + x] = new Color32(255, 255, 255, ToByte(band * vert));
+            }
+        }
+        Upload(tex, px, false);
+        return tex;
+    }
+
+    // ---------- SDF emblem icons (128 x 128, white, tinted by Image.color) ----------
+
+    // AR: isometric cube (shaded faces) inside scanner reticle corners.
+    Sprite MakeArIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        Vector2 c = V(64f, 62f);
+        const float R = 34f;
+        Vector2 top = c + Dir(90f, R), ur = c + Dir(30f, R), lr = c + Dir(-30f, R);
+        Vector2 bot = c + Dir(-90f, R), ll = c + Dir(210f, R), ul = c + Dir(150f, R);
+        ic.Convex(new[] { top, ul, c, ur }, 0.55f);
+        ic.Convex(new[] { ul, ll, bot, c }, 0.28f);
+        ic.Convex(new[] { c, bot, lr, ur }, 0.12f);
+        ic.Path(new[] { top, ur, lr, bot, ll, ul }, true, 5f, 1f);
+        ic.Line(c, ul, 4.5f, 1f);
+        ic.Line(c, ur, 4.5f, 1f);
+        ic.Line(c, bot, 4.5f, 1f);
+
+        const float m = 10f, L = 24f, w = 5f, e = 118f;
+        ic.Line(V(m, e), V(m + L, e), w, 1f); ic.Line(V(m, e), V(m, e - L), w, 1f);
+        ic.Line(V(e, e), V(e - L, e), w, 1f); ic.Line(V(e, e), V(e, e - L), w, 1f);
+        ic.Line(V(m, m), V(m + L, m), w, 1f); ic.Line(V(m, m), V(m, m + L), w, 1f);
+        ic.Line(V(e, m), V(e - L, m), w, 1f); ic.Line(V(e, m), V(e, m + L), w, 1f);
+        return IconSprite(ic, "IconAR");
+    }
+
+    // VR: headset visor with a mountain ridge inside, geological strata below.
+    Sprite MakeVrIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.RoundRect(V(64f, 76f), V(46f, 25f), 15f, 5.5f, 1f);
+        ic.Line(V(8f, 76f), V(18f, 76f), 6f, 1f);
+        ic.Line(V(110f, 76f), V(120f, 76f), 6f, 1f);
+        ic.Path(new[] { V(30f, 62f), V(46f, 82f), V(56f, 73f), V(70f, 91f), V(86f, 72f), V(98f, 62f) }, false, 4f, 0.9f);
+        ic.Line(V(22f, 38f), V(106f, 38f), 5f, 1f);
+        ic.Line(V(32f, 26f), V(96f, 26f), 5f, 0.75f);
+        ic.Line(V(44f, 14f), V(84f, 14f), 5f, 0.5f);
+        return IconSprite(ic, "IconVR");
+    }
+
+    // Pencil / edit glyph.
+    Sprite MakePencilIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        Vector2 d = V(0.7071f, 0.7071f), nrm = V(-0.7071f, 0.7071f);
+        Vector2 a = V(44f, 44f), b = V(98f, 98f), tip = V(22f, 22f);
+        const float hw = 12f;
+        ic.Path(new[] { tip, a + nrm * hw, b + nrm * hw, b - nrm * hw, a - nrm * hw }, true, 7f, 1f);
+        ic.Line(a + nrm * hw, a - nrm * hw, 6f, 1f);
+        Vector2 band = a + d * 40f;
+        ic.Line(band + nrm * hw, band - nrm * hw, 6f, 1f);
+        ic.Convex(new[] { tip, tip + d * 13f + nrm * 5f, tip + d * 13f - nrm * 5f }, 1f);
+        return IconSprite(ic, "IconPencil");
+    }
+
+    // Gear (8 teeth) for the SERVER button.
+    Sprite MakeGearIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.Polar(V(64f, 64f), th =>
+        {
+            float k = Mathf.Clamp01((Mathf.Cos(th * 8f) - 0.05f) * 2.6f);
+            return 41f + 13f * k;
+        }, 18f, 56f, 1f);
+        return IconSprite(ic, "IconGear");
+    }
+
+    Sprite MakeArrowIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.Line(V(20f, 64f), V(100f, 64f), 11f, 1f);
+        ic.Line(V(102f, 64f), V(70f, 96f), 11f, 1f);
+        ic.Line(V(102f, 64f), V(70f, 32f), 11f, 1f);
+        return IconSprite(ic, "IconArrow");
+    }
+
+    Sprite MakeCheckIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.Line(V(24f, 66f), V(52f, 38f), 13f, 1f);
+        ic.Line(V(52f, 38f), V(104f, 92f), 13f, 1f);
+        return IconSprite(ic, "IconCheck");
+    }
+
+    // Blast starburst with flying debris.
+    Sprite MakeBlastIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.Polar(V(64f, 64f), th => 22f + 36f * Mathf.Pow(Mathf.Abs(Mathf.Cos(th * 4f)), 9f), 0f, 60f, 1f);
+        ic.Disc(V(20f, 106f), 5f, 0.8f);
+        ic.Disc(V(110f, 98f), 4f, 0.7f);
+        ic.Disc(V(104f, 18f), 5f, 0.8f);
+        ic.Disc(V(16f, 26f), 4f, 0.7f);
+        return IconSprite(ic, "IconBlast");
+    }
+
+    // Joystick / gyro: ring, thumb pad and four direction chevrons.
+    Sprite MakeJoystickIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        Vector2 c = V(64f, 64f);
+        ic.Ring(c, 52f, 5f, 1f);
+        ic.Disc(c, 17f, 1f);
+        for (int k = 0; k < 4; k++)
+        {
+            Vector2 dir = Dir(90f * k, 1f);
+            Vector2 perp = V(-dir.y, dir.x);
+            ic.Convex(new[] { c + dir * 42f, c + dir * 31f + perp * 8f, c + dir * 31f - perp * 8f }, 0.9f);
+        }
+        return IconSprite(ic, "IconJoystick");
+    }
+
+    // Printed floor marker (fiducial).
+    Sprite MakeMarkerIcon()
+    {
+        IconCanvas ic = new IconCanvas(128);
+        ic.RoundRect(V(64f, 64f), V(52f, 52f), 10f, 7f, 1f);
+        ic.RoundRect(V(42f, 86f), V(11f, 11f), 3f, 0f, 1f);
+        ic.RoundRect(V(86f, 86f), V(11f, 11f), 3f, 0f, 1f);
+        ic.RoundRect(V(42f, 42f), V(11f, 11f), 3f, 0f, 1f);
+        ic.RoundRect(V(80f, 48f), V(6f, 6f), 2f, 0f, 1f);
+        return IconSprite(ic, "IconMarker");
+    }
+
+    // Tiny SDF rasteriser for emblems: max-combined anti-aliased primitives.
+    sealed class IconCanvas
+    {
+        public readonly int size;
+        readonly float[] alpha;
+
+        public IconCanvas(int n)
+        {
+            size = n;
+            alpha = new float[n * n];
+        }
+
+        void Put(int x, int y, float a)
+        {
+            if (a <= 0f) return;
+            if (a > 1f) a = 1f;
+            int i = y * size + x;
+            if (a > alpha[i]) alpha[i] = a;
+        }
+
+        void Bounds(float minX, float minY, float maxX, float maxY, out int x0, out int y0, out int x1, out int y1)
+        {
+            x0 = Mathf.Clamp(Mathf.FloorToInt(minX), 0, size - 1);
+            y0 = Mathf.Clamp(Mathf.FloorToInt(minY), 0, size - 1);
+            x1 = Mathf.Clamp(Mathf.CeilToInt(maxX), 0, size - 1);
+            y1 = Mathf.Clamp(Mathf.CeilToInt(maxY), 0, size - 1);
+        }
+
+        public void Line(Vector2 a, Vector2 b, float width, float opacity)
+        {
+            float h = width * 0.5f;
+            int x0, y0, x1, y1;
+            Bounds(Mathf.Min(a.x, b.x) - h - 2f, Mathf.Min(a.y, b.y) - h - 2f,
+                   Mathf.Max(a.x, b.x) + h + 2f, Mathf.Max(a.y, b.y) + h + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    float d = SegDist(new Vector2(x + 0.5f, y + 0.5f), a, b);
+                    Put(x, y, Mathf.Clamp01(h + 0.5f - d) * opacity);
+                }
+        }
+
+        public void Path(Vector2[] pts, bool closed, float width, float opacity)
+        {
+            for (int i = 0; i < pts.Length - 1; i++) Line(pts[i], pts[i + 1], width, opacity);
+            if (closed && pts.Length > 2) Line(pts[pts.Length - 1], pts[0], width, opacity);
+        }
+
+        public void Disc(Vector2 c, float r, float opacity)
+        {
+            int x0, y0, x1, y1;
+            Bounds(c.x - r - 2f, c.y - r - 2f, c.x + r + 2f, c.y + r + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), c) - r;
+                    Put(x, y, Mathf.Clamp01(0.5f - d) * opacity);
+                }
+        }
+
+        public void Ring(Vector2 c, float r, float width, float opacity)
+        {
+            float h = width * 0.5f;
+            int x0, y0, x1, y1;
+            Bounds(c.x - r - h - 2f, c.y - r - h - 2f, c.x + r + h + 2f, c.y + r + h + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    float d = Mathf.Abs(Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), c) - r);
+                    Put(x, y, Mathf.Clamp01(h + 0.5f - d) * opacity);
+                }
+        }
+
+        // width <= 0 draws a filled rounded rectangle, otherwise an inside stroke.
+        public void RoundRect(Vector2 c, Vector2 half, float r, float width, float opacity)
+        {
+            int x0, y0, x1, y1;
+            Bounds(c.x - half.x - 2f, c.y - half.y - 2f, c.x + half.x + 2f, c.y + half.y + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    float d = RoundRectDist(new Vector2(x + 0.5f, y + 0.5f), c, half, r);
+                    float a = width <= 0f
+                        ? Mathf.Clamp01(0.5f - d)
+                        : Mathf.Clamp01(width * 0.5f + 0.5f - Mathf.Abs(d + width * 0.5f));
+                    Put(x, y, a * opacity);
+                }
+        }
+
+        // Anti-aliased convex polygon fill (either winding).
+        public void Convex(Vector2[] pts, float opacity)
+        {
+            float area = 0f;
+            float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+            for (int i = 0; i < pts.Length; i++)
+            {
+                Vector2 p = pts[i], q = pts[(i + 1) % pts.Length];
+                area += p.x * q.y - q.x * p.y;
+                minX = Mathf.Min(minX, p.x); minY = Mathf.Min(minY, p.y);
+                maxX = Mathf.Max(maxX, p.x); maxY = Mathf.Max(maxY, p.y);
+            }
+            float sign = area >= 0f ? 1f : -1f;
+            int x0, y0, x1, y1;
+            Bounds(minX - 2f, minY - 2f, maxX + 2f, maxY + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    Vector2 s = new Vector2(x + 0.5f, y + 0.5f);
+                    float minD = float.MaxValue;
+                    for (int i = 0; i < pts.Length; i++)
+                    {
+                        Vector2 a = pts[i], b = pts[(i + 1) % pts.Length];
+                        Vector2 e = b - a;
+                        float len = Mathf.Max(e.magnitude, 0.0001f);
+                        float d = sign * (e.x * (s.y - a.y) - e.y * (s.x - a.x)) / len;
+                        if (d < minD) minD = d;
+                    }
+                    Put(x, y, Mathf.Clamp01(minD + 0.5f) * opacity);
+                }
+        }
+
+        // Star-shaped region r < radiusAt(theta), with an optional centre hole.
+        public void Polar(Vector2 c, System.Func<float, float> radiusAt, float hole, float maxR, float opacity)
+        {
+            int x0, y0, x1, y1;
+            Bounds(c.x - maxR - 2f, c.y - maxR - 2f, c.x + maxR + 2f, c.y + maxR + 2f, out x0, out y0, out x1, out y1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    Vector2 p = new Vector2(x + 0.5f - c.x, y + 0.5f - c.y);
+                    float r = p.magnitude;
+                    float a = Mathf.Clamp01(radiusAt(Mathf.Atan2(p.y, p.x)) - r + 0.5f);
+                    if (hole > 0f) a *= Mathf.Clamp01(r - hole + 0.5f);
+                    Put(x, y, a * opacity);
+                }
+        }
+
+        public Color32[] ToPixels()
+        {
+            Color32[] px = new Color32[size * size];
+            for (int i = 0; i < px.Length; i++) px[i] = new Color32(255, 255, 255, ToByte(alpha[i]));
+            return px;
+        }
+    }
+
+    // ---------- math helpers ----------
+    static Vector2 V(float x, float y)
+    {
+        return new Vector2(x, y);
+    }
+
+    static Vector2 Dir(float degrees, float length)
+    {
+        float a = degrees * Mathf.Deg2Rad;
+        return new Vector2(Mathf.Cos(a) * length, Mathf.Sin(a) * length);
+    }
+
+    static byte ToByte(float v)
+    {
+        return (byte)Mathf.Clamp(Mathf.RoundToInt(v * 255f), 0, 255);
+    }
+
+    static float SegDist(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / Mathf.Max(ab.sqrMagnitude, 0.000001f));
+        return (p - (a + ab * t)).magnitude;
+    }
+
+    // Signed distance to a rounded rectangle (centre c, half extents half, corner radius r).
+    static float RoundRectDist(Vector2 p, Vector2 c, Vector2 half, float r)
+    {
+        float qx = Mathf.Abs(p.x - c.x) - (half.x - r);
+        float qy = Mathf.Abs(p.y - c.y) - (half.y - r);
+        float ox = Mathf.Max(qx, 0f), oy = Mathf.Max(qy, 0f);
+        return Mathf.Sqrt(ox * ox + oy * oy) + Mathf.Min(Mathf.Max(qx, qy), 0f) - r;
+    }
+
+    // Deterministic 2D hash, 0..1.
     static float Hash(int x, int y, int seed)
     {
         unchecked
@@ -1696,84 +2670,5 @@ public class MainMenuController : MonoBehaviour
             h ^= h >> 16;
             return (h & 0x7fffffff) / (float)int.MaxValue;
         }
-    }
-
-    // Brushed stainless steel: horizontal mill marks, a few long scratches
-    // and a soft top-to-bottom light fall-off.
-    static Texture2D MakeBrushedTexture(int w, int h)
-    {
-        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-        tex.name = "MenuBrushed (runtime)";
-        tex.wrapMode = TextureWrapMode.Repeat;
-        tex.filterMode = FilterMode.Bilinear;
-
-        float[] line = new float[h];
-        for (int y = 0; y < h; y++)
-        {
-            float a = Hash(0, y, 17);
-            float b = Hash(0, y / 3, 29);
-            float c = Hash(0, y / 11, 41);
-            line[y] = (a * 0.5f + b * 0.3f + c * 0.2f) - 0.5f;   // -0.5 .. 0.5
-        }
-
-        Color32[] px = new Color32[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            float grad = Mathf.Lerp(-0.07f, 0.09f, y / (float)(h - 1));
-            bool scratch = Hash(1, y, 97) > 0.978f;
-            for (int x = 0; x < w; x++)
-            {
-                float v = 0.34f + line[y] * 0.22f + grad;
-                v += (Hash(x, y, 7) - 0.5f) * 0.045f;                      // fine grain
-                if (scratch) v += 0.16f * (0.6f + 0.4f * Hash(x / 7, y, 3)); // mill scratch
-                byte g = (byte)(Mathf.Clamp01(v) * 255f);
-                px[y * w + x] = new Color32(g, g, (byte)Mathf.Min(255, g + 6), 255);
-            }
-        }
-        tex.SetPixels32(px);
-        tex.Apply(false, false);
-        return tex;
-    }
-
-    // Faint monitoring-dashboard grid. Tiles seamlessly.
-    static Texture2D MakeGridTexture(int n)
-    {
-        Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-        tex.name = "MenuGrid (runtime)";
-        tex.wrapMode = TextureWrapMode.Repeat;
-        tex.filterMode = FilterMode.Bilinear;
-        Color32[] px = new Color32[n * n];
-        for (int y = 0; y < n; y++)
-        {
-            for (int x = 0; x < n; x++)
-            {
-                bool major = (x == 0 || y == 0);
-                bool minor = (x % (n / 2) == 0 || y % (n / 2) == 0);
-                byte a = major ? (byte)170 : minor ? (byte)70 : (byte)0;
-                px[y * n + x] = new Color32(255, 255, 255, a);
-            }
-        }
-        tex.SetPixels32(px);
-        tex.Apply(false, false);
-        return tex;
-    }
-
-    // Safety-yellow / black diagonal hazard stripes, tiles seamlessly.
-    static Texture2D MakeStripeTexture()
-    {
-        const int n = 32;
-        Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-        tex.name = "MenuStripes (runtime)";
-        tex.wrapMode = TextureWrapMode.Repeat;
-        tex.filterMode = FilterMode.Bilinear;
-        Color32 yellow = new Color32(252, 199, 33, 255);   // #FCC721
-        Color32 dark = new Color32(13, 15, 18, 255);       // #0D0F12
-        Color32[] px = new Color32[n * n];
-        for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++)
-                px[y * n + x] = (((x + y) / 8) % 2 == 0) ? yellow : dark;
-        tex.SetPixels32(px);
-        tex.Apply(false, false);
-        return tex;
     }
 }

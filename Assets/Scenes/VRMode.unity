@@ -328,8 +328,8 @@ MonoBehaviour:
   useGyro: 1
   gyroSensitivity: 1.2
   oxygenSeconds: 25
-  decisionSeconds: 15
-  caveInDecisionSeconds: 7
+  decisionSeconds: 30
+  caveInDecisionSeconds: 15
   respiratorFullCreditFraction: 0.6
   shuffleOptions: 1
   showDebugPanel: 1

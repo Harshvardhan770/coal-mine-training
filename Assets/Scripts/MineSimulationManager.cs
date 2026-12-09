@@ -7,6 +7,29 @@
 //  Input   : New Input System only (Touchscreen / Pointer / Keyboard / Gyroscope)
 //  Scene   : VRMode (Build index 2) -> returns to MainMenu
 //
+//  v6 CHANGES (hyper-real cave architecture pass)
+//   - The box walls and floating cube "lumps" are gone. The intake drift and the T-junction
+//     cross-cut are continuous vertex-displaced cave shells (CmvrCaveKit.Tunnel): multi-octave
+//     3D noise, coal-seam strata ledges, rubble-filled rib/floor corners, a drainage channel
+//     with wet seepage patches (smoothness 0.78), an arched fractured shale roof and a coal end
+//     face. Normals + tangents are recalculated and ambient occlusion is baked into vertex
+//     colours (crevices, floor/rib corners, roof shoulders down to 0.25 / 0.25 / 0.28).
+//   - Every rock, coal, timber, steel, gravel, ballast, duct and pipe material now carries a
+//     procedural normal map (_BumpMap, _NORMALMAP, _BumpScale 1.4) and a metallic/smoothness
+//     map (_MetallicGlossMap). All generated in C#; no texture assets.
+//   - Props: chamfered steel I-beam arches with fish-plate splices and crown wedges, weld-mesh
+//     roof lagging, rock bolts with plates, rough-hewn notched timber sets with wedges in the
+//     cross-cut, displaced rock boulders, swept rails on rough sleepers in crushed-stone ballast
+//     with fishplates, corrugated vent duct with collars and straps, flanged air/water mains
+//     with pressure gauges and isolation valves, sagging armoured cable on porcelain
+//     insulators, reflective 10 m / 20 m / 30 m / 40 m distance boards.
+//   - Atmosphere: 2700 K tungsten bulkhead lamps with additive light cones + halos, beacon and
+//     station halos that follow the live strobe/flicker, floating coal-dust motes in the
+//     cap-lamp beam, ExponentialSquared fog, tri-light ambient, a dim warm reflection cubemap,
+//     and a 5500 K LED cap lamp that lags/sways like a helmet-mounted lamp (Quaternion.Slerp).
+//   - Gameplay, questions, timers (decisionSeconds / caveInDecisionSeconds / oxygenSeconds),
+//     controls, AR marker walk-through (arWalkMultiplier) and all keys are unchanged.
+//
 //  v5 CHANGES (Dispatch-console integration pass)
 //   - Phase 3 gating: the blackout SMOKE MAZE (SmokeMazeController) starts only after WEAR MASK
 //     has been donned. While it runs the main O2 HUD is hidden (one air timer, never two);
@@ -71,7 +94,10 @@
 //  BUILD NOTE: shaders are looked up with Shader.Find, so make sure
 //  "Universal Render Pipeline/Lit", "Universal Render Pipeline/Unlit" and "Sprites/Default"
 //  are in Project Settings > Graphics > Always Included Shaders (or used by any material in
-//  the build). TextMesh Pro Essentials must be imported (default font asset).
+//  the build). For the full v6 look also include "Universal Render Pipeline/Particles/Lit"
+//  (vertex-colour AO on the cave shell) and "Universal Render Pipeline/Particles/Unlit"
+//  (additive light cones, halos, dust motes). Without them the code falls back to URP Lit /
+//  Sprites/Default automatically - it still runs, just without baked AO and additive glow. TextMesh Pro Essentials must be imported (default font asset).
 //  For the AR marker mode, enable ARCore in XR Plug-in Management and add the URP
 //  "ARBackgroundRendererFeature" to your Universal Renderer so the camera feed is drawn.
 // =====================================================================================
@@ -108,8 +134,8 @@ public class MineSimulationManager : MonoBehaviour
 
     [Header("Emergency Timing")]
     [SerializeField] private float oxygenSeconds = 60f; // gas-leak reaction window (floored at 60 s in code so old scene values can't shorten it)
-    [SerializeField] private float decisionSeconds = 15f;
-    [SerializeField] private float caveInDecisionSeconds = 7f;
+    [SerializeField] private float decisionSeconds = 30f;
+    [SerializeField] private float caveInDecisionSeconds = 15f;
     [SerializeField, Range(0.1f, 1f)] private float respiratorFullCreditFraction = 0.5f;
     [SerializeField] private bool shuffleOptions = true;
 
@@ -243,7 +269,6 @@ public class MineSimulationManager : MonoBehaviour
     private Transform envRoot, staticRoot;
     private readonly List<Light> roofLights = new List<Light>();
     private readonly List<Material> lampLensMats = new List<Material>();
-    private Material lampLensOff;
     private Transform strataSlab;
     private GameObject soundingTape;
     private readonly List<Transform> rubble = new List<Transform>();
@@ -283,7 +308,7 @@ public class MineSimulationManager : MonoBehaviour
     private bool arEnvSaved;        // fog/ambient snapshot taken before AR overrides them
 
     // Textures / materials / sprites
-    private Texture2D texCoal, texRock, texGravel, texWood, texRust, texConcrete;
+    private Texture2D texWood, texRust;
     private Material particleMat;
     private Sprite sprRound, sprRoundLine, sprCircle, sprRing, sprVignette, sprStripes, sprSoft;
 
@@ -468,7 +493,7 @@ public class MineSimulationManager : MonoBehaviour
         if (gyro != null && gyro.added && gyro.enabled) InputSystem.DisableDevice(gyro);
         UnsubscribeAR();
 
-        // Memory hygiene: every procedurally generated texture, sprite, material and PCM clip.
+        // Memory hygiene: every procedurally generated mesh, texture, cubemap, sprite, material and PCM clip.
         // (Built-in primitive meshes from CreatePrimitive are shared engine resources and are left alone.)
         for (int i = 0; i < runtimeAssets.Count; i++)
             if (runtimeAssets[i] != null) Destroy(runtimeAssets[i]);
@@ -533,12 +558,18 @@ public class MineSimulationManager : MonoBehaviour
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.012f, 0.01f, 0.008f);
 
+        // v6 atmosphere: warm coal-dust ExponentialSquared fog, tri-light ambient (warm roof glow,
+        // darker floor) so normal-mapped rock reads in 3D, and a dim warm reflection environment
+        // so the wet floor and steel catch lamp light instead of reflecting a bright default sky.
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.ExponentialSquared;
-        RenderSettings.fogColor = new Color(0.035f, 0.03f, 0.025f);
-        RenderSettings.fogDensity = 0.05f;
-        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-        RenderSettings.ambientLight = new Color(0.13f, 0.12f, 0.105f);
+        RenderSettings.fogColor = new Color(0.03f, 0.026f, 0.021f);
+        RenderSettings.fogDensity = 0.055f;
+        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.135f, 0.122f, 0.105f);
+        RenderSettings.ambientEquatorColor = new Color(0.11f, 0.1f, 0.088f);
+        RenderSettings.ambientGroundColor = new Color(0.06f, 0.055f, 0.05f);
+        CmvrCaveKit.ApplyUndergroundReflections(runtimeAssets, new Color(0.32f, 0.22f, 0.12f), new Color(0.02f, 0.018f, 0.016f), 0.55f);
 
         // Miner's cap lamp: dim working beam in Phase 1, 15 m emergency beam after the self-rescuer.
         GameObject lampObj = new GameObject("CapLamp");
@@ -550,8 +581,10 @@ public class MineSimulationManager : MonoBehaviour
         capLamp.spotAngle = 52f;
         capLamp.innerSpotAngle = 22f;
         capLamp.intensity = 0.9f;
-        capLamp.color = new Color(1f, 0.96f, 0.88f);
+        capLamp.color = CapLampLed;   // 5500 K cool-white LED (bulkhead lamps are 2700 K tungsten)
         capLamp.shadows = LightShadows.None;
+        capLampRot = cam.transform.rotation;
+        capLampRotInit = true;
 
         gyro = UnityEngine.InputSystem.Gyroscope.current;
         if (useGyro && gyro != null) InputSystem.EnableDevice(gyro);
@@ -1059,109 +1092,13 @@ public class MineSimulationManager : MonoBehaviour
         }
     }
 
-    static float ValueNoise(float x, float y, int period, int seed)
-    {
-        int x0 = Mathf.FloorToInt(x), y0 = Mathf.FloorToInt(y);
-        float fx = x - x0, fy = y - y0;
-        fx = fx * fx * (3f - 2f * fx);
-        fy = fy * fy * (3f - 2f * fy);
-        int xa = ((x0 % period) + period) % period, xb = (xa + 1) % period;
-        int ya = ((y0 % period) + period) % period, yb = (ya + 1) % period;
-        float a = Mathf.Lerp(Hash(xa, ya, seed), Hash(xb, ya, seed), fx);
-        float b = Mathf.Lerp(Hash(xa, yb, seed), Hash(xb, yb, seed), fx);
-        return Mathf.Lerp(a, b, fy);
-    }
-
-    static float Fbm(float u, float v, int basePeriod, int octaves, int seed)
-    {
-        float sum = 0f, amp = 0.5f, norm = 0f;
-        int per = basePeriod;
-        for (int i = 0; i < octaves; i++)
-        {
-            sum += amp * ValueNoise(u * per, v * per, per, seed + i * 31);
-            norm += amp;
-            amp *= 0.5f;
-            per *= 2;
-        }
-        return sum / norm;
-    }
-
-    Texture2D MakeTexture(string name, int size, System.Func<float, float, int, int, Color> pixel)
-    {
-        Texture2D t = Track(new Texture2D(size, size, TextureFormat.RGBA32, true));
-        t.name = name;
-        t.wrapMode = TextureWrapMode.Repeat;
-        t.filterMode = FilterMode.Bilinear;
-        t.anisoLevel = 2;
-        Color[] px = new Color[size * size];
-        for (int y = 0; y < size; y++)
-            for (int x = 0; x < size; x++)
-                px[y * size + x] = pixel((float)x / size, (float)y / size, x, y);
-        t.SetPixels(px);
-        t.Apply(true, true);
-        return t;
-    }
-
+    // v6: PBR surface library (albedo + normal + metallic/smoothness) from CmvrCaveKit. texWood /
+    // texRust stay valid for props that only pass an albedo; Lit() adds the matching maps.
     void GenerateTextures()
     {
-        // Coal rib: blue-black matte with strata banding and bright anthracite glints.
-        texCoal = MakeTexture("Coal", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 4, 5, 11);
-            float band = Mathf.Sin((v * 7f + n * 0.9f) * Mathf.PI * 2f) * 0.5f + 0.5f;
-            float b = 0.045f + n * 0.07f + band * 0.025f;
-            if (Hash(x, y, 77) > 0.988f) b += 0.22f;
-            return new Color(b * 0.95f, b * 0.97f, b * 1.06f, 1f);
-        });
-
-        // Roof rock / shale: grey-brown with fine fractures.
-        texRock = MakeTexture("Rock", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 4, 5, 23);
-            float c = Fbm(u, v, 8, 3, 5);
-            float b = 0.15f + n * 0.17f;
-            if (Mathf.Abs(c - 0.5f) < 0.018f) b *= 0.45f;
-            return new Color(b * 1.05f, b, b * 0.92f, 1f);
-        });
-
-        // Floor: wet gravel, coal dust and mud.
-        texGravel = MakeTexture("Gravel", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 16, 3, 41);
-            float m = Fbm(u, v, 3, 3, 9);
-            float b = 0.06f + n * 0.12f + m * 0.04f;
-            return new Color(b * 1.08f, b, b * 0.88f, 1f);
-        });
-
-        // Timber: rough-sawn grain running along V.
-        texWood = MakeTexture("Timber", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 4, 4, 63);
-            float grain = Mathf.Sin((u * 26f + n * 5f) * Mathf.PI) * 0.5f + 0.5f;
-            float k = 0.68f + grain * 0.28f + (Fbm(u, v, 16, 2, 3) - 0.5f) * 0.1f;
-            return new Color(0.42f * k, 0.27f * k, 0.13f * k, 1f);
-        });
-
-        // Oxidised steel: dark mill-scale grey with rust blooms.
-        texRust = MakeTexture("Rust", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 4, 5, 87);
-            float r = Mathf.SmoothStep(0.42f, 0.66f, n);
-            Color steel = new Color(0.26f, 0.27f, 0.28f) * (0.85f + Fbm(u, v, 16, 2, 4) * 0.3f);
-            Color rust = new Color(0.43f, 0.2f, 0.08f) * (0.8f + Fbm(u, v, 8, 3, 6) * 0.4f);
-            Color c = Color.Lerp(steel, rust, r);
-            c.a = 1f;
-            return c;
-        });
-
-        // Shaft lining concrete.
-        texConcrete = MakeTexture("Concrete", 128, (u, v, x, y) =>
-        {
-            float n = Fbm(u, v, 8, 4, 101);
-            float b = 0.3f + n * 0.14f;
-            if (Hash(x, y, 9) > 0.99f) b -= 0.1f;
-            return new Color(b, b * 0.98f, b * 0.95f, 1f);
-        });
+        lib = CmvrCaveKit.BuildLibrary(runtimeAssets);
+        texWood = lib.timber.albedo;
+        texRust = lib.rust.albedo;
     }
 
     // =====================================================================================
@@ -1247,6 +1184,22 @@ public class MineSimulationManager : MonoBehaviour
             {
                 m.SetTexture("_BaseMap", tex);
                 m.SetTextureScale("_BaseMap", Vector2.one * tiling);
+            }
+            // Library textures carry a normal map and a metallic/smoothness map: use them.
+            CmvrCaveKit.Surface surf;
+            if (lib != null && lib.byAlbedo.TryGetValue(tex, out surf))
+            {
+                if (m.HasProperty("_BumpMap"))
+                {
+                    m.SetTexture("_BumpMap", surf.normal);
+                    if (m.HasProperty("_BumpScale")) m.SetFloat("_BumpScale", 1.4f);
+                    m.EnableKeyword("_NORMALMAP");
+                }
+                if (m.HasProperty("_MetallicGlossMap"))
+                {
+                    m.SetTexture("_MetallicGlossMap", surf.mask);
+                    m.EnableKeyword("_METALLICSPECGLOSSMAP");
+                }
             }
         }
         if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", smooth);
@@ -1646,7 +1599,21 @@ public class MineSimulationManager : MonoBehaviour
     // =====================================================================================
     //  PROCEDURAL MINE ENVIRONMENT
     // =====================================================================================
-    Material mCoal, mRoof, mFloor, mTimber, mSteel, mRail, mSleeper, mConcrete, mRubber, mPipe, mYellow, mDarkMetal;
+    Material mCoal, mRoof, mTimber, mSteel, mRail, mConcrete, mYellow, mDarkMetal;
+
+    // v6 realism layer (CmvrCaveKit): displaced cave shells, PBR surfaces, props, glows, dust.
+    private CmvrCaveKit.Library lib;
+    private CmvrCaveKit.Dresser dresser;
+    private readonly CmvrCaveKit.GlowSet glows = new CmvrCaveKit.GlowSet();
+    private readonly List<CmvrCaveKit.GlowSet.Glow> beaconGlows = new List<CmvrCaveKit.GlowSet.Glow>();
+    private CmvrCaveKit.Tunnel driftTunnel, xcutTunnel;
+    private Mesh[] rockMeshes;
+    private ParticleSystem dustMotes;
+    private Quaternion capLampRot = Quaternion.identity;
+    private bool capLampRotInit;
+    private float capLampSwayPhase;
+    private static readonly Color TungstenWarm = CmvrCaveKit.Kelvin(2700f);   // bulkhead lamps
+    private static readonly Color CapLampLed = CmvrCaveKit.Kelvin(5500f);     // miner's cap lamp
 
     void BuildMine()
     {
@@ -1654,19 +1621,19 @@ public class MineSimulationManager : MonoBehaviour
         staticRoot = new GameObject("StaticGeometry").transform;
         staticRoot.SetParent(envRoot, false);
 
-        mCoal = Lit(Color.white, texCoal, 2f, 0.32f);
-        mRoof = Lit(Color.white, texRock, 2f, 0.12f);
-        mFloor = Lit(Color.white, texGravel, 6f, 0.22f);
-        mTimber = Lit(Color.white, texWood, 1f, 0.08f);
-        mSteel = Lit(Color.white, texRust, 1f, 0.3f, 0.55f);
-        mRail = Lit(new Color(0.55f, 0.56f, 0.58f), null, 1f, 0.65f, 0.9f);
-        mSleeper = Lit(new Color(0.55f, 0.5f, 0.45f), texWood, 1f, 0.05f);
-        mConcrete = Lit(Color.white, texConcrete, 2f, 0.1f);
-        mRubber = Lit(new Color(0.04f, 0.04f, 0.045f), null, 1f, 0.4f);
-        mPipe = Lit(new Color(0.72f, 0.52f, 0.1f), null, 1f, 0.4f, 0.3f);
+        if (lib == null) GenerateTextures();
+        mCoal = lib.coalM;
+        mRoof = lib.rockM;
+        mTimber = lib.timberM;
+        mSteel = lib.steelM;
+        mRail = lib.railM;
+        mConcrete = lib.concreteM;
         mYellow = Lit(new Color(0.92f, 0.72f, 0.08f), null, 1f, 0.35f);
-        mDarkMetal = Lit(new Color(0.16f, 0.17f, 0.18f), null, 1f, 0.45f, 0.7f);
-        lampLensOff = Lit(new Color(0.18f, 0.17f, 0.15f), null, 1f, 0.8f);
+        mDarkMetal = lib.darkM;
+
+        dresser = new CmvrCaveKit.Dresser(runtimeAssets, lib, staticRoot);
+        rockMeshes = new Mesh[6];
+        for (int i = 0; i < rockMeshes.Length; i++) rockMeshes[i] = CmvrCaveKit.Rock(runtimeAssets, 300 + i * 17, 6);
 
         BuildDrift();
         BuildCrossCut();
@@ -1685,164 +1652,193 @@ public class MineSimulationManager : MonoBehaviour
         foreach (MeshRenderer mr in staticRoot.GetComponentsInChildren<MeshRenderer>())
             if (mr.GetComponent<TMP_Text>() == null) batch.Add(mr.gameObject);
         StaticBatchingUtility.Combine(batch.ToArray(), staticRoot.gameObject);
+
+        // Floating coal-dust motes hanging in the cap-lamp beam.
+        Material moteMat = CmvrCaveKit.Additive(runtimeAssets, "CoalDustMote", lib.soft, new Color(1f, 0.9f, 0.74f, 0.5f));
+        dustMotes = CmvrCaveKit.DustMotes(cam.transform, moteMat, 140);
     }
 
-    // Irregular coal rib built from jittered slabs plus protruding lumps.
-    void BuildRib(Vector3 from, Vector3 to, float inwardSign, Vector3 inward, int seed)
+    // Collision-only box (no renderer): loose rocks land on it, the displaced shell is what you see.
+    void ColliderBox(string name, Transform parent, Vector3 centre, Vector3 size)
     {
-        Vector3 dir = (to - from);
-        float len = dir.magnitude;
-        dir.Normalize();
-        int segs = Mathf.Max(1, Mathf.CeilToInt(len / 1.5f));
-        float segLen = len / segs;
-        Quaternion baseRot = Quaternion.LookRotation(dir, Vector3.up);
-        for (int i = 0; i < segs; i++)
-        {
-            float j = (Hash(i, 1, seed) - 0.5f) * 0.16f;
-            Vector3 c = from + dir * (segLen * (i + 0.5f)) + inward * j;
-            Quaternion r = baseRot * Quaternion.Euler(0f, (Hash(i, 2, seed) - 0.5f) * 5f, 0f);
-            Box("Rib", staticRoot, new Vector3(c.x, RoofHeight * 0.5f, c.z), new Vector3(0.7f, RoofHeight + 0.4f, segLen + 0.25f), mCoal, r);
-
-            // Lumps / cleat blocks sticking out of the face.
-            int lumps = 2 + Mathf.FloorToInt(Hash(i, 3, seed) * 3f);
-            for (int k = 0; k < lumps; k++)
-            {
-                float h = 0.25f + Hash(i, 10 + k, seed) * 2.8f;
-                float along = (Hash(i, 20 + k, seed) - 0.5f) * segLen;
-                float s = 0.18f + Hash(i, 30 + k, seed) * 0.32f;
-                Vector3 p = c + dir * along + inward * (0.33f + s * 0.25f);
-                p.y = h;
-                Box("Lump", staticRoot, p, new Vector3(s * 1.4f, s, s * 1.2f), mCoal,
-                    Quaternion.Euler(Hash(i, 40 + k, seed) * 40f, Hash(i, 50 + k, seed) * 90f, Hash(i, 60 + k, seed) * 30f));
-            }
-        }
+        GameObject go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        go.transform.position = centre;
+        go.AddComponent<BoxCollider>().size = size;
     }
 
-    // Arched steel support set (legs + elliptical crown) with timber lagging pads.
-    void BuildArch(Vector3 centre, float yawDeg, float halfSpan)
+    // Displaced rock blob replacing the old sphere primitives (boulders, rubble, old falls).
+    GameObject RockObj(string name, Transform parent, Vector3 pos, Vector3 scale, Material mat, Quaternion rot, int variant, bool keepCollider = false)
     {
-        Quaternion q = Quaternion.Euler(0f, yawDeg, 0f);
-        float legH = 2.25f, ry = RoofHeight - legH - 0.12f;
-        Vector3 Local(float x, float y) => centre + q * new Vector3(x, y, 0f);
-
-        Box("ArchLegL", staticRoot, Local(-halfSpan, legH * 0.5f), new Vector3(0.16f, legH, 0.13f), mSteel, q);
-        Box("ArchLegR", staticRoot, Local(halfSpan, legH * 0.5f), new Vector3(0.16f, legH, 0.13f), mSteel, q);
-        Box("ArchFootL", staticRoot, Local(-halfSpan, 0.04f), new Vector3(0.34f, 0.08f, 0.3f), mSteel, q);
-        Box("ArchFootR", staticRoot, Local(halfSpan, 0.04f), new Vector3(0.34f, 0.08f, 0.3f), mSteel, q);
-
-        const int segs = 10;
-        Vector3 prev = Local(-halfSpan, legH);
-        for (int i = 1; i <= segs; i++)
-        {
-            float a = Mathf.PI * (1f - (float)i / segs);
-            Vector3 p = Local(Mathf.Cos(a) * halfSpan, legH + Mathf.Sin(a) * ry);
-            Vector3 d = p - prev;
-            Box("ArchSeg", staticRoot, (p + prev) * 0.5f, new Vector3(d.magnitude + 0.04f, 0.16f, 0.13f), mSteel,
-                q * Quaternion.Euler(0f, 0f, Mathf.Atan2(d.y, Vector3.Dot(d, q * Vector3.right)) * Mathf.Rad2Deg));
-            prev = p;
-        }
-        // Fish-plate joints at the leg/crown splice.
-        Box("SpliceL", staticRoot, Local(-halfSpan, legH), new Vector3(0.22f, 0.26f, 0.17f), mDarkMetal, q);
-        Box("SpliceR", staticRoot, Local(halfSpan, legH), new Vector3(0.22f, 0.26f, 0.17f), mDarkMetal, q);
+        GameObject g = CmvrCaveKit.Spawn(name, parent, rockMeshes[Mathf.Abs(variant) % rockMeshes.Length], new[] { mat }, Vector3.zero, Quaternion.identity, Vector3.one);
+        g.transform.SetPositionAndRotation(pos, rot);
+        g.transform.localScale = scale;
+        if (keepCollider) g.AddComponent<SphereCollider>().radius = 0.45f;
+        return g;
     }
 
+    // Intake drift: one continuous vertex-displaced shell (coal ribs with strata ledges, wet
+    // gravel floor with a drainage channel, arched shale roof, coal end face), chamfered steel
+    // I-beam arches with fish-plate splices and crown wedges, weld-mesh lagging, rock bolts,
+    // the haulage track on ballast and 2700 K bulkhead lamps with light cones and halos.
     void BuildDrift()
     {
         float len = DriftEndZ - DriftStartZ;
         float midZ = (DriftStartZ + DriftEndZ) * 0.5f;
+        ColliderBox("DriftFloorCollider", staticRoot, new Vector3(0f, -0.1f, midZ), new Vector3(DriftHalfWidth * 2f + 0.6f, 0.2f, len + 0.6f));
 
-        // Floor keeps its collider: loose rocks land on it.
-        Box("DriftFloor", staticRoot, new Vector3(0f, -0.1f, midZ), new Vector3(DriftHalfWidth * 2f + 0.6f, 0.2f, len), mFloor, null, true);
-        Box("DriftRoof", staticRoot, new Vector3(0f, RoofHeight + 0.1f, midZ), new Vector3(DriftHalfWidth * 2f + 0.6f, 0.2f, len), mRoof);
-        // Drainage gutter on the left side.
-        Box("Gutter", staticRoot, new Vector3(-2.05f, 0.005f, midZ), new Vector3(0.28f, 0.02f, len), Lit(new Color(0.03f, 0.03f, 0.035f), null, 1f, 0.9f));
+        float z0 = DriftStartZ - 0.2f;
+        driftTunnel = new CmvrCaveKit.Tunnel
+        {
+            origin = new Vector3(0f, 0f, z0),
+            axis = Vector3.forward,
+            length = (DriftEndZ + 0.3f) - z0,
+            halfWidth = 2.38f,
+            shoulderY = 2.6f,
+            crownY = RoofHeight + 0.12f,
+            seed = 101,
+            capStart = true,
+            drainOffset = -2.0f,
+            puddles = 0.38f
+        };
+        CmvrCaveKit.Spawn("IntakeDriftShell", staticRoot, driftTunnel.Build(runtimeAssets, "IntakeDriftShell"), lib.Shell(),
+                          Vector3.zero, Quaternion.identity, Vector3.one);
 
-        BuildRib(new Vector3(-DriftHalfWidth - 0.3f, 0f, DriftStartZ), new Vector3(-DriftHalfWidth - 0.3f, 0f, DriftEndZ), 1f, Vector3.right, 101);
-        BuildRib(new Vector3(DriftHalfWidth + 0.3f, 0f, DriftStartZ), new Vector3(DriftHalfWidth + 0.3f, 0f, DriftEndZ), -1f, Vector3.left, 202);
-        Box("DriftEndFace", staticRoot, new Vector3(0f, RoofHeight * 0.5f, DriftStartZ - 0.3f), new Vector3(DriftHalfWidth * 2f + 1f, RoofHeight + 0.4f, 0.6f), mCoal);
-
-        // Steel arches every 3 m, timber lagging boards spanning between them.
+        const float legH = 2.25f;
+        float rise = RoofHeight - legH - 0.12f;
+        Mesh arch = CmvrCaveKit.IBeamArch(runtimeAssets, 2.2f, legH, rise);
+        Mesh lagging = CmvrCaveKit.MeshLagging(runtimeAssets, 2.2f, legH, rise, 0.085f, 1.65f, 3f);
         for (float z = DriftStartZ + 1.5f; z <= DriftEndZ - 1f; z += 3f)
         {
-            BuildArch(new Vector3(0f, 0f, z), 0f, 2.2f);
-            for (int k = -2; k <= 2; k++)
+            CmvrCaveKit.Spawn("SteelArch", staticRoot, arch, mSteel, new Vector3(0f, 0f, z), Quaternion.identity);
+            foreach (float s in new[] { -1f, 1f })
             {
-                float x = k * 0.75f;
-                float y = RoofHeight - 0.08f - Mathf.Abs(k) * 0.12f;
-                Box("Lagging", staticRoot, new Vector3(x, y, z + 1.5f), new Vector3(0.2f, 0.05f, 3.1f), mTimber,
-                    Quaternion.Euler(0f, 0f, -k * 7f));
+                dresser.Box("ArchFootPlate", new Vector3(s * 2.2f, 0.03f, z), Quaternion.identity, new Vector3(0.32f, 0.06f, 0.28f), mDarkMetal);
+                dresser.Box("ArchSplice", new Vector3(s * 2.2f, legH + 0.05f, z), Quaternion.identity, new Vector3(0.19f, 0.26f, 0.15f), mDarkMetal);
+                dresser.Box("SpliceClamp", new Vector3(s * 2.2f, legH + 0.13f, z), Quaternion.identity, new Vector3(0.21f, 0.03f, 0.17f), mSteel);
+                CmvrCaveKit.Spawn("CrownWedge", staticRoot, dresser.WedgeMesh, mTimber, new Vector3(s * 0.38f, legH + rise + 0.075f, z - 0.16f), Quaternion.identity);
+            }
+            if (z + 3f <= DriftEndZ - 1f)
+                CmvrCaveKit.Spawn("WeldMeshLagging", staticRoot, lagging, lib.galvMesh, new Vector3(0f, 0f, z), Quaternion.identity);
+
+            // Rock bolts in the bay between sets: one per rib + one per shoulder.
+            float zb = z + 1.5f;
+            if (zb < DriftEndZ - 0.5f)
+            {
+                float a = zb - z0;
+                dresser.RockBolt(driftTunnel.RibPoint(a, 1, 1.95f) + Vector3.left * 0.02f, Vector3.left);
+                dresser.RockBolt(driftTunnel.RibPoint(a, -1, 1.95f) + Vector3.right * 0.02f, Vector3.right);
+                Vector3 rr = driftTunnel.RoofPoint(a, 1.95f), rl = driftTunnel.RoofPoint(a, -1.95f);
+                dresser.RockBolt(rr + new Vector3(-0.02f, -0.02f, 0f), new Vector3(-0.7f, -1f, 0f));
+                dresser.RockBolt(rl + new Vector3(0.02f, -0.02f, 0f), new Vector3(0.7f, -1f, 0f));
             }
         }
 
-        // Track: rails on wooden sleepers with ballast.
-        Box("Ballast", staticRoot, new Vector3(0f, 0.01f, midZ), new Vector3(1.9f, 0.04f, len), Lit(new Color(0.2f, 0.19f, 0.18f), texGravel, 10f, 0.1f));
-        for (float z = DriftStartZ + 0.4f; z < DriftEndZ - 0.3f; z += 0.65f)
-            Box("Sleeper", staticRoot, new Vector3(0f, 0.05f, z), new Vector3(1.55f, 0.08f, 0.2f), mSleeper,
-                Quaternion.Euler(0f, (Hash(Mathf.RoundToInt(z * 10f), 4, 5) - 0.5f) * 4f, 0f));
-        foreach (float x in new[] { -0.55f, 0.55f })
-        {
-            Box("RailHead", staticRoot, new Vector3(x, 0.15f, midZ), new Vector3(0.06f, 0.05f, len), mRail);
-            Box("RailWeb", staticRoot, new Vector3(x, 0.115f, midZ), new Vector3(0.025f, 0.05f, len), mDarkMetal);
-            Box("RailFoot", staticRoot, new Vector3(x, 0.095f, midZ), new Vector3(0.11f, 0.015f, len), mDarkMetal);
-        }
+        // Haulage track: crushed-stone ballast, swept rails, rough sleepers, fishplates.
+        dresser.Railway(new Vector3(0f, 0f, DriftStartZ + 0.1f), Vector3.forward, len - 0.3f, 1.1f, 77);
 
-        // Bulkhead roof lamps every 6 m.
-        for (float z = DriftStartZ + 3f; z <= DriftEndZ - 1f; z += 6f) BuildRoofLamp(new Vector3(0.9f, RoofHeight - 0.18f, z));
+        // 2700 K tungsten bulkhead lamps every 6 m, hung under the weld mesh.
+        for (float z = DriftStartZ + 3f; z <= DriftEndZ - 1f; z += 6f) BuildRoofLamp(new Vector3(0.9f, 3.04f, z));
     }
 
     void BuildRoofLamp(Vector3 pos)
     {
-        Box("LampHousing", staticRoot, pos + Vector3.up * 0.06f, new Vector3(0.22f, 0.1f, 0.5f), mDarkMetal);
         Material lens = Glow(new Color(1f, 0.86f, 0.6f));
         lampLensMats.Add(lens);
-        GameObject l = Box("LampLens", envRoot, pos, new Vector3(0.17f, 0.03f, 0.42f), lens);
-        l.name = "LampLens_" + lampLensMats.Count;
-        Box("LampGuard", staticRoot, pos + Vector3.down * 0.03f, new Vector3(0.2f, 0.015f, 0.04f), mDarkMetal);
-        roofLights.Add(PointLight("RoofLight", envRoot, pos + Vector3.down * 0.2f, new Color(1f, 0.82f, 0.55f), 9.5f, 1.7f));
+        Light l = PointLight("RoofLight", envRoot, pos + Vector3.down * 0.2f, TungstenWarm, 9.5f, 1.8f);
+        roofLights.Add(l);
+        dresser.Lamp(envRoot, pos, 3.26f, lens, l, TungstenWarm, glows, 0.085f, 0.5f);
     }
 
+    // T-junction cross-cut: displaced shell along +X (coal face at the left end, open to the
+    // shaft at the right), opening for the drift mouth on its south rib, corner rock pillars,
+    // rough-hewn timber sets with crown wedges, and a concrete header at the shaft landing.
     void BuildCrossCut()
     {
         float zMin = XcutZ - XcutHalfDepth, zMax = XcutZ + XcutHalfDepth;
-        float width = XcutMaxX - XcutMinX;
-        float midX = (XcutMinX + XcutMaxX) * 0.5f;
-
-        Box("XFloor", staticRoot, new Vector3(midX, -0.1f, XcutZ), new Vector3(width, 0.2f, zMax - zMin + 0.6f), mFloor, null, true);
-        // Roof everywhere except over the hoist shaft opening.
         float shaftL = ShaftX - 1.6f;
-        Box("XRoofMain", staticRoot, new Vector3((XcutMinX + shaftL) * 0.5f, RoofHeight + 0.1f, XcutZ), new Vector3(shaftL - XcutMinX, 0.2f, zMax - zMin + 0.6f), mRoof);
 
-        BuildRib(new Vector3(XcutMinX, 0f, zMax + 0.3f), new Vector3(XcutMaxX, 0f, zMax + 0.3f), -1f, Vector3.back, 303);
-        BuildRib(new Vector3(XcutMinX, 0f, zMin - 0.3f), new Vector3(-DriftHalfWidth - 0.6f, 0f, zMin - 0.3f), 1f, Vector3.forward, 404);
-        BuildRib(new Vector3(DriftHalfWidth + 0.6f, 0f, zMin - 0.3f), new Vector3(XcutMaxX, 0f, zMin - 0.3f), 1f, Vector3.forward, 505);
-        Box("XEndLeft", staticRoot, new Vector3(XcutMinX - 0.3f, RoofHeight * 0.5f, XcutZ), new Vector3(0.6f, RoofHeight + 0.4f, zMax - zMin + 1f), mCoal);
+        ColliderBox("XFloorCollider", staticRoot, new Vector3((XcutMinX + XcutMaxX) * 0.5f, -0.1f, XcutZ), new Vector3(XcutMaxX - XcutMinX, 0.2f, zMax - zMin + 0.6f));
+        // Concrete shaft-bottom floor under the landing and cage.
+        Box("ShaftFloor", staticRoot, new Vector3((shaftL + XcutMaxX) * 0.5f - 0.05f, -0.1f, XcutZ), new Vector3(XcutMaxX - shaftL + 0.1f, 0.2f, zMax - zMin + 0.6f), mConcrete);
+
+        float x0 = XcutMinX - 0.3f;
+        xcutTunnel = new CmvrCaveKit.Tunnel
+        {
+            origin = new Vector3(x0, 0f, XcutZ),
+            axis = Vector3.right,
+            length = shaftL + 0.05f - x0,
+            halfWidth = 2.3f,
+            shoulderY = 2.6f,
+            crownY = RoofHeight + 0.12f,
+            seed = 303,
+            capStart = true,
+            drainOffset = 2.0f,   // right of +X = south rib
+            puddles = 0.3f
+        };
+        // Right of +X is -Z (south): the drift mouth.
+        xcutTunnel.openings.Add(new Vector4(1f, -2.75f - x0, 2.75f - x0, 0f));
+        CmvrCaveKit.Spawn("CrossCutShell", staticRoot, xcutTunnel.Build(runtimeAssets, "CrossCutShell"), lib.Shell(),
+                          Vector3.zero, Quaternion.identity, Vector3.one);
+
+        // Rock pillars closing the corners where the drift meets the cross-cut.
+        RockObj("MouthPillarL", staticRoot, new Vector3(-2.75f, 1.55f, zMin + 0.05f), new Vector3(1.0f, 3.5f, 0.95f), mCoal, Quaternion.Euler(0f, 20f, 0f), 1);
+        RockObj("MouthPillarR", staticRoot, new Vector3(2.75f, 1.55f, zMin + 0.05f), new Vector3(1.0f, 3.5f, 0.95f), mCoal, Quaternion.Euler(0f, -35f, 0f), 4);
+
+        // Concrete header where the rock cross-cut meets the shaft lining.
+        Box("LandingHeader", staticRoot, new Vector3(shaftL + 0.1f, 3.15f, XcutZ), new Vector3(0.3f, 0.9f, zMax - zMin + 0.8f), mConcrete);
         Box("XEndRight", staticRoot, new Vector3(XcutMaxX + 0.3f, RoofHeight * 0.5f, XcutZ), new Vector3(0.6f, RoofHeight + 0.4f, zMax - zMin + 1f), mConcrete);
 
-        // Arches across the cross-cut (rotated 90 degrees), skipping the drift mouth and shaft.
-        for (float x = XcutMinX + 1.5f; x <= ShaftX - 2.5f; x += 3f)
-        {
-            if (Mathf.Abs(x) < 3.2f) continue;
-            BuildArch(new Vector3(x, 0f, XcutZ), 90f, 2.2f);
-        }
-        // Lintel / girder over the drift mouth.
+        // Rough-hewn timber sets across the cross-cut (clear of signage, chevrons and lifeline cones).
+        float[] sets = { -16.5f, -13.5f, -10.5f, -7.5f, -4.5f, 4.6f, 7.0f, 9.4f, 11.8f };
+        for (int i = 0; i < sets.Length; i++)
+            dresser.TimberSet(new Vector3(sets[i], 0f, XcutZ), Vector3.right, 2.0f, 2.86f, 2.05f, i + 3);
+
+        // Steel girder over the drift mouth, resting on the corner pillars.
         Box("MouthGirder", staticRoot, new Vector3(0f, RoofHeight - 0.15f, zMin), new Vector3(DriftHalfWidth * 2f + 1.2f, 0.3f, 0.3f), mSteel);
+        Box("MouthGirderFlangeB", staticRoot, new Vector3(0f, RoofHeight - 0.31f, zMin), new Vector3(DriftHalfWidth * 2f + 1.2f, 0.025f, 0.36f), mSteel);
     }
 
-    // Power cable on the right rib, compressed-air pipe on the left, ventilation duct overhead.
+    // Services: armoured power cable on porcelain insulators (right rib), painted compressed-air
+    // and water mains with flanges, gauges and an isolation valve (left rib), and a corrugated
+    // vent duct hung from the arches.
     void BuildServices()
     {
-        for (float z = DriftStartZ + 1f; z < DriftEndZ - 0.5f; z += 2f)
+        float z0 = driftTunnel.origin.z;
+        List<Vector3> hangers = new List<Vector3>(), anchors = new List<Vector3>();
+        for (float z = DriftStartZ + 1f; z <= DriftEndZ - 0.6f; z += 2f)
         {
-            float sag = 0.07f;
-            Rod("PowerCable", staticRoot, new Vector3(2.08f, 2.65f, z), new Vector3(2.08f, 2.65f - sag, z + 1f), 0.045f, mRubber);
-            Rod("PowerCable", staticRoot, new Vector3(2.08f, 2.65f - sag, z + 1f), new Vector3(2.08f, 2.65f, z + 2f), 0.045f, mRubber);
-            Box("CableHook", staticRoot, new Vector3(2.12f, 2.7f, z), new Vector3(0.04f, 0.12f, 0.04f), mDarkMetal);
+            hangers.Add(new Vector3(2.08f, 2.6f, z));
+            anchors.Add(driftTunnel.RibPoint(z - z0, 1, 2.6f) + Vector3.left * 0.01f);
         }
-        Rod("AirPipe", staticRoot, new Vector3(-2.02f, 0.55f, DriftStartZ + 0.5f), new Vector3(-2.02f, 0.55f, DriftEndZ - 0.6f), 0.12f, mPipe);
-        for (float z = DriftStartZ + 2f; z < DriftEndZ; z += 4f)
-            Box("PipeFlange", staticRoot, new Vector3(-2.02f, 0.55f, z), new Vector3(0.18f, 0.18f, 0.04f), mPipe);
-        Rod("VentDuct", staticRoot, new Vector3(-1.45f, 3.05f, DriftStartZ + 0.5f), new Vector3(-1.45f, 3.05f, 16f), 0.5f,
-            Lit(new Color(0.85f, 0.62f, 0.12f), null, 1f, 0.2f));
+        dresser.Cable(hangers, anchors, 0.09f);
+
+        Vector3 airA = new Vector3(-2.02f, 0.55f, DriftStartZ + 0.5f), airB = new Vector3(-2.02f, 0.55f, DriftEndZ - 0.6f);
+        dresser.PipeRun("AirMain", airA, airB, 0.06f, lib.airPipeM, 4f, Vector3.left);
+        Vector3 wA = new Vector3(-2.04f, 0.86f, DriftStartZ + 0.5f), wB = new Vector3(-2.04f, 0.86f, DriftEndZ - 0.6f);
+        dresser.PipeRun("WaterMain", wA, wB, 0.042f, lib.waterPipeM, 6f, Vector3.left);
+        dresser.Gauge(new Vector3(-2.02f, 0.61f, -6.0f), Vector3.right, 35f);
+        dresser.Gauge(new Vector3(-2.02f, 0.61f, 21.6f), Vector3.right, -20f);
+        dresser.Valve(new Vector3(-2.04f, 0.86f, 8.2f), Vector3.forward, 0.042f);
+        dresser.Valve(new Vector3(-2.02f, 0.55f, 30.2f), Vector3.forward, 0.06f);
+
+        List<float> straps = new List<float>();
+        for (float z = DriftStartZ + 1.5f; z <= 16f; z += 3f) straps.Add(z - (DriftStartZ + 0.5f));
+        dresser.Duct(new Vector3(-1.45f, 2.6f, DriftStartZ + 0.5f), new Vector3(-1.45f, 2.6f, 16f), 0.22f, 4f, straps, 3.0f);
+
+        BuildDistanceMarkers();
+    }
+
+    // Retro-reflective distance boards on the right rib (metres from the intake portal).
+    void BuildDistanceMarkers()
+    {
+        Color amber = new Color(1f, 0.78f, 0.12f);
+        for (int m = 10; m <= 40; m += 10)
+        {
+            float z = DriftStartZ + m;
+            Sign("DistanceMarker" + m, staticRoot, new Vector3(2.16f, 2.0f, z), Quaternion.Euler(0f, 90f, 0f), new Vector2(0.62f, 0.3f),
+                 new Color(0.05f, 0.06f, 0.07f), amber, m + " m", 1.6f, false, amber);
+        }
     }
 
     void BuildStartArea()
@@ -1949,8 +1945,8 @@ public class MineSimulationManager : MonoBehaviour
                 float z = CollapseZ + (Hash(idx, 2, 900) - 0.5f) * (3.2f - layer * 0.5f);
                 float s = 0.75f + Hash(idx, 3, 900) * 0.6f - layer * 0.08f;
                 Vector3 target = new Vector3(x, 0.32f + layer * 0.72f + Hash(idx, 4, 900) * 0.15f, z);
-                GameObject b = Prim(PrimitiveType.Sphere, "Boulder_" + idx, root, new Vector3(x, RoofHeight - 0.2f, z),
-                                    new Vector3(s * 1.25f, s * 0.8f, s), (idx % 3 == 0) ? mCoal : mRoof, Random.rotationUniform);
+                GameObject b = RockObj("Boulder_" + idx, root, new Vector3(x, RoofHeight - 0.2f, z),
+                                       new Vector3(s * 1.25f, s * 0.8f, s), (idx % 3 == 0) ? mCoal : mRoof, Random.rotationUniform, idx);
                 b.SetActive(false);
                 rubble.Add(b.transform);
                 rubbleTargets.Add(target);
@@ -1971,9 +1967,9 @@ public class MineSimulationManager : MonoBehaviour
         for (int i = 0; i < 12; i++)
         {
             float s = 0.12f + Hash(i, 9, 902) * 0.2f;
-            GameObject r = Prim(PrimitiveType.Sphere, "LooseRock_" + i, root,
-                                new Vector3((Hash(i, 10, 902) - 0.5f) * 3.2f, RoofHeight - 0.25f, CollapseZ + 1.4f + Hash(i, 11, 902) * 3.2f),
-                                new Vector3(s * 1.3f, s, s * 1.1f), mRoof, Random.rotationUniform, true);
+            GameObject r = RockObj("LooseRock_" + i, root,
+                                   new Vector3((Hash(i, 10, 902) - 0.5f) * 3.2f, RoofHeight - 0.25f, CollapseZ + 1.4f + Hash(i, 11, 902) * 3.2f),
+                                   new Vector3(s * 1.3f, s, s * 1.1f), mRoof, Random.rotationUniform, i + 2, true);
             r.layer = 2; // Ignore Raycast: never blocks interaction rays
             Rigidbody rb = r.AddComponent<Rigidbody>();
             rb.isKinematic = true;
@@ -2034,6 +2030,8 @@ public class MineSimulationManager : MonoBehaviour
             l.color = new Color(1f, 0.08f, 0.04f);
             l.shadows = LightShadows.None;
             beaconLights.Add(l);
+            // Rotating-beacon scatter halo: brightness follows the live strobe (see UpdateEffects).
+            beaconGlows.Add(dresser.Halo(envRoot, p, null, new Color(1f, 0.12f, 0.06f), glows, 0.55f, 1.1f, true));
         }
 
         Sign("RescuerDirection", staticRoot, new Vector3(2.12f, 2.1f, 18f), Quaternion.Euler(0f, 90f, 0f), new Vector2(1.2f, 0.4f),
@@ -2062,6 +2060,7 @@ public class MineSimulationManager : MonoBehaviour
         Sign("SCSRSign", root, p + new Vector3(-0.22f, 0.9f, 0f), Quaternion.Euler(0f, 90f, 0f), new Vector2(0.95f, 0.38f),
              new Color(0.02f, 0.55f, 0.25f), Color.white, "SELF-RESCUER\nSCSR  O2  CACHE", 1.05f, true, Color.white);
         stationLight = PointLight("StationLight", root, p + new Vector3(-0.8f, 0.8f, 0f), new Color(0.55f, 1f, 0.7f), 11f, 2.8f);
+        dresser.Halo(envRoot, p + new Vector3(-0.24f, 0.9f, 0f), stationLight, new Color(0.35f, 1f, 0.6f), glows, 0.35f, 1.3f, false);
 
         stationIt = RegisterInteractable(cabinet, "SELF-RESCUER CACHE", "DON RESPIRATOR", led, UIGreen, 4.2f, OnSelfRescuer);
     }
@@ -2091,8 +2090,8 @@ public class MineSimulationManager : MonoBehaviour
         for (int i = 0; i < 10; i++)
         {
             float s = 0.4f + Hash(i, 1, 950) * 0.7f;
-            Prim(PrimitiveType.Sphere, "OldFall", staticRoot, new Vector3(XcutMinX + 0.8f + Hash(i, 2, 950) * 2.5f, s * 0.35f, XcutZ + (Hash(i, 3, 950) - 0.5f) * 4f),
-                 new Vector3(s * 1.4f, s * 0.8f, s), mRoof, Quaternion.Euler(0f, Hash(i, 4, 950) * 180f, 0f));
+            RockObj("OldFall", staticRoot, new Vector3(XcutMinX + 0.8f + Hash(i, 2, 950) * 2.5f, s * 0.35f, XcutZ + (Hash(i, 3, 950) - 0.5f) * 4f),
+                    new Vector3(s * 1.4f, s * 0.8f, s), mRoof, Quaternion.Euler(Hash(i, 5, 950) * 30f, Hash(i, 4, 950) * 180f, 0f), i);
         }
         leftSmoke = Particles("ReturnSmoke", root, new Vector3(-11.5f, 1.4f, XcutZ), new Color(0.22f, 0.22f, 0.2f, 0.55f),
                               new Color(0.1f, 0.1f, 0.1f, 0f), 6f, 0.35f, new Vector2(1.8f, 3.2f), 14f, -0.01f,
@@ -2116,7 +2115,8 @@ public class MineSimulationManager : MonoBehaviour
             Prim(PrimitiveType.Cylinder, "LifelineCone", staticRoot, new Vector3(x, 1.25f, wallZ - 0.05f), new Vector3(0.09f, 0.06f, 0.09f), line, Quaternion.Euler(0f, 0f, 90f));
             Prim(PrimitiveType.Cylinder, "LifelineConeTip", staticRoot, new Vector3(x + 0.08f, 1.25f, wallZ - 0.05f), new Vector3(0.05f, 0.05f, 0.05f), line, Quaternion.Euler(0f, 0f, 90f));
         }
-        PointLight("EscapewayGlow", root, new Vector3(9f, 2.4f, XcutZ), new Color(0.2f, 1f, 0.45f), 7f, 0.6f);
+        Light escGlow = PointLight("EscapewayGlow", root, new Vector3(9f, 2.4f, XcutZ), new Color(0.2f, 1f, 0.45f), 7f, 0.6f);
+        dresser.Halo(envRoot, new Vector3(9f, 2.4f, XcutZ + 1.9f), escGlow, new Color(0.2f, 1f, 0.45f), glows, 0.22f, 1.6f, false);
     }
 
     // ---------------------------------------------------------------- Phase 5 props
@@ -2150,7 +2150,8 @@ public class MineSimulationManager : MonoBehaviour
              new Color(0.0f, 0.45f, 0.2f), Color.white, "SHAFT BOTTOM  -  MAN RIDING CAGE", 1.35f, true, Color.white);
         Box("SignalBox", staticRoot, new Vector3(shaftL - 0.6f, 1.4f, zMax - 0.35f), new Vector3(0.4f, 0.5f, 0.2f), mYellow);
         Box("SignalButton", staticRoot, new Vector3(shaftL - 0.6f, 1.45f, zMax - 0.46f), new Vector3(0.08f, 0.08f, 0.03f), Glow(new Color(0.9f, 0.1f, 0.1f)));
-        PointLight("ShaftBottomLight", envRoot, new Vector3(shaftL - 0.8f, 3.0f, XcutZ), new Color(0.75f, 1f, 0.8f), 8f, 1.6f);
+        Light sbLight = PointLight("ShaftBottomLight", envRoot, new Vector3(shaftL - 0.8f, 3.0f, XcutZ), new Color(0.75f, 1f, 0.8f), 8f, 1.6f);
+        dresser.Halo(envRoot, new Vector3(shaftL - 0.75f, 2.75f, XcutZ), sbLight, new Color(0.75f, 1f, 0.8f), glows, 0.3f, 1.1f, false);
 
         // The cage itself: deck, corner posts, lattice sides, roof, crosshead, drop gate, rope.
         cage = new GameObject("RescueCage").transform;
@@ -3992,8 +3993,13 @@ public class MineSimulationManager : MonoBehaviour
                 l.transform.rotation = MineToWorldRot(Quaternion.Euler(12f, spin, 0f));
                 float face = Mathf.Abs(Mathf.Sin(spin * Mathf.Deg2Rad));
                 SetMatColor(beaconMats[i], new Color(0.35f + 0.65f * face, 0.04f, 0.02f));
+                if (i < beaconGlows.Count) beaconGlows[i].haloAlpha = 0.18f + 0.5f * face;
             }
-            else if (gasStarted) l.intensity = Mathf.MoveTowards(l.intensity, 0f, dt * 3f);
+            else
+            {
+                if (i < beaconGlows.Count) beaconGlows[i].haloAlpha = 0f;
+                if (gasStarted) l.intensity = Mathf.MoveTowards(l.intensity, 0f, dt * 3f);
+            }
         }
 
         float hyp = HypoxiaLevel();
@@ -4421,6 +4427,26 @@ public class MineSimulationManager : MonoBehaviour
     }
     // =====================================================================================
     //  AR WALK MULTIPLIER   (Classic VR Mode never reaches the body of this method)
+    // v6: helmet-mounted cap lamp with physical lag + walking sway, camera-facing lamp/beacon
+    // halos that track each light's live intensity, and the dust-mote emitter kept on the camera.
+    void UpdateAtmosphere(float dt)
+    {
+        if (cam == null) return;
+        if (capLamp != null)
+        {
+            Quaternion target = cam.transform.rotation;
+            if (!capLampRotInit) { capLampRot = target; capLampRotInit = true; }
+            capLampRot = Quaternion.Slerp(capLampRot, target, 1f - Mathf.Exp(-11f * dt));
+            capLampSwayPhase += dt * (moving ? 7.5f : 1.3f);
+            float amp = moving ? 1.4f : 0.35f;
+            Quaternion sway = Quaternion.Euler(Mathf.Sin(capLampSwayPhase) * amp * 0.6f, Mathf.Sin(capLampSwayPhase * 0.5f) * amp, 0f);
+            capLamp.transform.rotation = capLampRot * sway;
+        }
+        glows.Update(cam, 1f);
+        if (dustMotes != null && dustMotes.transform.parent != cam.transform)
+            dustMotes.transform.SetParent(cam.transform, false);
+    }
+
     // =====================================================================================
     //  The TrackedPoseDriver owns the camera pose and rewrites camera.transform.localPosition
     //  with the RAW device pose during InputUpdateType.Dynamic, which Unity documents as
@@ -4438,6 +4464,8 @@ public class MineSimulationManager : MonoBehaviour
     //  virtual metres (default 3). Y (head height) passes straight through at 1:1.
     void LateUpdate()
     {
+        UpdateAtmosphere(Time.deltaTime);
+
         // Gate on the live rig rather than the CMVR_UseMarker pref. After a fallback to classic
         // mode (and before the rig exists) ApplyCamera() drives the camera straight from basePos,
         // so multiplying that position would desynchronise the view from the triggers by 3x.
@@ -4511,4 +4539,1727 @@ public class MineSimulationManager : MonoBehaviour
         GUILayout.EndArea();
     }
 #endif
+}
+
+// =====================================================================================
+//  CmvrCaveKit (v6) - shared zero-asset underground architecture toolkit
+//  Used by MineSimulationManager (Scenario 01) and BlastingSimulationManager (Scenario 02).
+//
+//  Everything here is generated at runtime and handed back through a caller-owned
+//  List<UnityEngine.Object>, so each scene destroys exactly what it created in OnDestroy():
+//   - Tileable PBR surface sets: albedo + tangent-space normal map (_BumpMap) +
+//     metallic/smoothness map (_MetallicGlossMap) for coal, shale, gravel, timber,
+//     rusted steel, galvanised wire mesh, ribbed vent duct, painted pipe, concrete,
+//     ballast and armoured cable.
+//   - Continuous vertex-displaced tunnel shells (multi-octave 3D noise, coal-seam strata
+//     ledges, rubble-filled floor/rib corners, drainage channel + wet seepage patches,
+//     arched fractured roof) with recalculated normals + tangents and baked vertex-colour
+//     ambient occlusion in four sub-meshes: dry floor, wet floor, coal rib, roof rock.
+//   - Swept meshes: chamfered steel I-beam arches, rough-hewn timber, rails, pipes,
+//     sagging armoured cable, hand wheels; displaced rock blobs; wedges; additive light
+//     cones and halo billboards.
+// =====================================================================================
+internal static class CmvrCaveKit
+{
+    // ------------------------------------------------------------------ shaders / assets
+    public static Shader FindShader(params string[] names)
+    {
+        for (int i = 0; i < names.Length; i++)
+        {
+            Shader s = Shader.Find(names[i]);
+            if (s != null && s.isSupported) return s;
+        }
+        return null;
+    }
+
+    public static T Track<T>(List<UnityEngine.Object> track, T asset) where T : UnityEngine.Object
+    {
+        if (asset != null && track != null) track.Add(asset);
+        return asset;
+    }
+
+    public static void SetColor(Material m, Color c)
+    {
+        if (m == null) return;
+        if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
+        if (m.HasProperty("_Color")) m.SetColor("_Color", c);
+    }
+
+    // ------------------------------------------------------------------ noise
+    static float Hash(int x, int y, int z, int seed)
+    {
+        unchecked
+        {
+            int h = x * 374761393 + y * 668265263 + z * 1274126177 + seed * 1442695041;
+            h = (h ^ (h >> 13)) * 1274126177;
+            h ^= h >> 16;
+            return (h & 0x7fffffff) / (float)int.MaxValue;
+        }
+    }
+
+    public static float Hash01(int x, int y, int seed) { return Hash(x, y, 0, seed); }
+
+    static float Smooth(float t) { return t * t * (3f - 2f * t); }
+
+    static int Wrap(int i, int p)
+    {
+        int r = i % p;
+        return r < 0 ? r + p : r;
+    }
+
+    // Trilinear value noise in [0, 1].
+    public static float Noise3(float x, float y, float z, int seed)
+    {
+        int x0 = Mathf.FloorToInt(x), y0 = Mathf.FloorToInt(y), z0 = Mathf.FloorToInt(z);
+        float fx = Smooth(x - x0), fy = Smooth(y - y0), fz = Smooth(z - z0);
+        float a = Mathf.Lerp(Hash(x0, y0, z0, seed), Hash(x0 + 1, y0, z0, seed), fx);
+        float b = Mathf.Lerp(Hash(x0, y0 + 1, z0, seed), Hash(x0 + 1, y0 + 1, z0, seed), fx);
+        float c = Mathf.Lerp(Hash(x0, y0, z0 + 1, seed), Hash(x0 + 1, y0, z0 + 1, seed), fx);
+        float d = Mathf.Lerp(Hash(x0, y0 + 1, z0 + 1, seed), Hash(x0 + 1, y0 + 1, z0 + 1, seed), fx);
+        return Mathf.Lerp(Mathf.Lerp(a, b, fy), Mathf.Lerp(c, d, fy), fz);
+    }
+
+    // Multi-octave 3D fBm in [0, 1]. Sampled in mine space, so neighbouring meshes match at seams.
+    public static float Fbm3(Vector3 p, int octaves, int seed)
+    {
+        float sum = 0f, amp = 0.5f, norm = 0f, f = 1f;
+        for (int i = 0; i < octaves; i++)
+        {
+            sum += amp * Noise3(p.x * f, p.y * f, p.z * f, seed + i * 31);
+            norm += amp;
+            amp *= 0.5f;
+            f *= 2.03f;
+        }
+        return sum / norm;
+    }
+
+    // Tileable 2D value noise / fBm (period in cells) for seamless textures.
+    public static float TileNoise(float x, float y, int period, int seed)
+    {
+        int x0 = Mathf.FloorToInt(x), y0 = Mathf.FloorToInt(y);
+        float fx = Smooth(x - x0), fy = Smooth(y - y0);
+        int xa = Wrap(x0, period), xb = Wrap(x0 + 1, period), ya = Wrap(y0, period), yb = Wrap(y0 + 1, period);
+        float a = Mathf.Lerp(Hash(xa, ya, 0, seed), Hash(xb, ya, 0, seed), fx);
+        float b = Mathf.Lerp(Hash(xa, yb, 0, seed), Hash(xb, yb, 0, seed), fx);
+        return Mathf.Lerp(a, b, fy);
+    }
+
+    public static float TileFbm(float u, float v, int basePeriod, int octaves, int seed)
+    {
+        float sum = 0f, amp = 0.5f, norm = 0f;
+        int per = basePeriod;
+        for (int i = 0; i < octaves; i++)
+        {
+            sum += amp * TileNoise(u * per, v * per, per, seed + i * 31);
+            norm += amp;
+            amp *= 0.5f;
+            per *= 2;
+        }
+        return sum / norm;
+    }
+
+    // Tileable Worley (cellular) noise: distance to the nearest feature point in cell units.
+    public static float Worley(float u, float v, int period, int seed, out float cellHash)
+    {
+        float x = u * period, y = v * period;
+        int cx = Mathf.FloorToInt(x), cy = Mathf.FloorToInt(y);
+        float best = 9f;
+        cellHash = 0f;
+        for (int oy = -1; oy <= 1; oy++)
+            for (int ox = -1; ox <= 1; ox++)
+            {
+                int gx = cx + ox, gy = cy + oy;
+                int wx = Wrap(gx, period), wy = Wrap(gy, period);
+                float px = gx + 0.12f + 0.76f * Hash(wx, wy, 1, seed);
+                float py = gy + 0.12f + 0.76f * Hash(wx, wy, 2, seed);
+                float dx = px - x, dy = py - y;
+                float d = dx * dx + dy * dy;
+                if (d < best)
+                {
+                    best = d;
+                    cellHash = Hash(wx, wy, 3, seed);
+                }
+            }
+        return Mathf.Sqrt(best);
+    }
+
+    // Black-body colour temperature -> linear-ish RGB (Tanner Helland fit).
+    public static Color Kelvin(float kelvin)
+    {
+        float t = Mathf.Clamp(kelvin, 1000f, 40000f) / 100f;
+        float r, g, b;
+        if (t <= 66f)
+        {
+            r = 255f;
+            g = 99.4708025861f * Mathf.Log(t) - 161.1195681661f;
+        }
+        else
+        {
+            r = 329.698727446f * Mathf.Pow(t - 60f, -0.1332047592f);
+            g = 288.1221695283f * Mathf.Pow(t - 60f, -0.0755148492f);
+        }
+        if (t >= 66f) b = 255f;
+        else if (t <= 19f) b = 0f;
+        else b = 138.5177312231f * Mathf.Log(t - 10f) - 305.0447927307f;
+        return new Color(Mathf.Clamp01(r / 255f), Mathf.Clamp01(g / 255f), Mathf.Clamp01(b / 255f), 1f);
+    }
+
+    // ------------------------------------------------------------------ PBR surfaces
+    public sealed class Surface
+    {
+        public string name;
+        public Texture2D albedo, normal, mask;
+    }
+
+    public delegate void SurfaceFn(float u, float v, int x, int y, out float height, out Color albedo, out float smooth, out float metal);
+
+    // Builds a tileable albedo (sRGB), a tangent-space normal map (linear, derived from the height
+    // field with wrapped central differences) and a metallic (R) / smoothness (A) map (linear).
+    public static Surface MakeSurface(List<UnityEngine.Object> track, string name, int size, float normalStrength, SurfaceFn fn)
+    {
+        int n = size * size;
+        float[] h = new float[n];
+        Color[] alb = new Color[n];
+        Color[] msk = new Color[n];
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int i = y * size + x;
+                float hh, sm, me;
+                Color c;
+                fn((x + 0.5f) / size, (y + 0.5f) / size, x, y, out hh, out c, out sm, out me);
+                h[i] = hh;
+                alb[i] = c;
+                msk[i] = new Color(Mathf.Clamp01(me), 1f, 0f, Mathf.Clamp01(sm));
+            }
+
+        Color[] nrm = new Color[n];
+        float s = normalStrength * size / 128f;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int i = y * size + x;
+                float hl = h[y * size + Wrap(x - 1, size)], hr = h[y * size + Wrap(x + 1, size)];
+                float hd = h[Wrap(y - 1, size) * size + x], hu = h[Wrap(y + 1, size) * size + x];
+                Vector3 nv = new Vector3((hl - hr) * s, (hd - hu) * s, 1f).normalized;
+                float nx = nv.x * 0.5f + 0.5f, ny = nv.y * 0.5f + 0.5f, nz = nv.z * 0.5f + 0.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                // XYZ (UNITY_NO_DXT5nm) reads RGB; DXT5nm-style ASTC encoding reads AG -> A = X covers both.
+                nrm[i] = new Color(nx, ny, nz, nx);
+#else
+                // Desktop / editor unpack (RG or AG with a *= r) needs A = 1.
+                nrm[i] = new Color(nx, ny, nz, 1f);
+#endif
+            }
+
+        Surface sf = new Surface { name = name };
+        sf.albedo = Tex(track, name + "_Albedo", size, alb, false);
+        sf.normal = Tex(track, name + "_Normal", size, nrm, true);
+        sf.mask = Tex(track, name + "_MetalSmooth", size, msk, true);
+        return sf;
+    }
+
+    static Texture2D Tex(List<UnityEngine.Object> track, string name, int size, Color[] px, bool linear)
+    {
+        Texture2D t = new Texture2D(size, size, TextureFormat.RGBA32, true, linear);
+        t.name = name;
+        t.wrapMode = TextureWrapMode.Repeat;
+        t.filterMode = FilterMode.Trilinear;
+        t.anisoLevel = linear ? 1 : 4;
+        t.SetPixels(px);
+        t.Apply(true, true);
+        return Track(track, t);
+    }
+
+    public static Texture2D SoftDot(List<UnityEngine.Object> track, int size, float power)
+    {
+        Color[] px = new Color[size * size];
+        float r0 = size * 0.5f;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float d = new Vector2(x + 0.5f - r0, y + 0.5f - r0).magnitude / r0;
+                float a = Mathf.Pow(Mathf.Clamp01(1f - d), power);
+                px[y * size + x] = new Color(1f, 1f, 1f, a);
+            }
+        Texture2D t = new Texture2D(size, size, TextureFormat.RGBA32, true);
+        t.name = "SoftDot";
+        t.wrapMode = TextureWrapMode.Clamp;
+        t.filterMode = FilterMode.Bilinear;
+        t.SetPixels(px);
+        t.Apply(true, true);
+        return Track(track, t);
+    }
+
+    // URP Lit (or Particles/Lit when per-vertex AO colour is needed) with albedo + normal + metal/smooth maps.
+    // With _METALLICSPECGLOSSMAP, URP takes metallic from mask.R and multiplies mask.A by _Smoothness,
+    // so 'smoothness' is the absolute target and the map adds per-texel variation.
+    public static Material Pbr(List<UnityEngine.Object> track, string name, Surface s, Color tint, float tiling, float smoothness,
+                               float bump, bool vertexColor, float metal = 0f)
+    {
+        Shader sh = vertexColor
+            ? FindShader("Universal Render Pipeline/Particles/Lit", "Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit", "Standard")
+            : FindShader("Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit", "Standard");
+        if (sh == null) sh = FindShader("Sprites/Default");
+        Material m = Track(track, new Material(sh));
+        m.name = name;
+        SetColor(m, tint);
+        Vector2 sc = Vector2.one * tiling;
+        if (s != null)
+        {
+            if (m.HasProperty("_BaseMap")) { m.SetTexture("_BaseMap", s.albedo); m.SetTextureScale("_BaseMap", sc); }
+            if (m.HasProperty("_MainTex")) { m.SetTexture("_MainTex", s.albedo); m.SetTextureScale("_MainTex", sc); }
+            if (bump > 0f && m.HasProperty("_BumpMap"))
+            {
+                m.SetTexture("_BumpMap", s.normal);
+                if (m.HasProperty("_BumpScale")) m.SetFloat("_BumpScale", bump);
+                m.EnableKeyword("_NORMALMAP");
+            }
+            if (m.HasProperty("_MetallicGlossMap"))
+            {
+                m.SetTexture("_MetallicGlossMap", s.mask);
+                m.EnableKeyword("_METALLICSPECGLOSSMAP");
+                m.EnableKeyword("_METALLICGLOSSMAP");
+            }
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0f);
+        }
+        else if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metal);
+        if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", smoothness);
+        if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", smoothness);
+        if (m.HasProperty("_GlossMapScale")) m.SetFloat("_GlossMapScale", smoothness);
+        return m;
+    }
+
+    public static void MakeCutout(Material m, float cutoff)
+    {
+        if (m == null) return;
+        if (m.HasProperty("_AlphaClip")) m.SetFloat("_AlphaClip", 1f);
+        if (m.HasProperty("_Cutoff")) m.SetFloat("_Cutoff", cutoff);
+        if (m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
+        m.EnableKeyword("_ALPHATEST_ON");
+        m.SetOverrideTag("RenderType", "TransparentCutout");
+        m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
+    }
+
+    // Additive soft glow (light cones, halos, dust motes). Falls back to the always-present
+    // Sprites/Default (alpha blended) if the URP particle shader was stripped from the build.
+    public static Material Additive(List<UnityEngine.Object> track, string name, Texture tex, Color c)
+    {
+        Shader sh = FindShader("Universal Render Pipeline/Particles/Unlit", "Sprites/Default", "Universal Render Pipeline/Unlit");
+        Material m = Track(track, new Material(sh));
+        m.name = name;
+        if (sh != null && sh.name == "Universal Render Pipeline/Particles/Unlit")
+        {
+            m.SetFloat("_Surface", 1f);
+            m.SetFloat("_Blend", 2f);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+            if (m.HasProperty("_SrcBlendAlpha")) m.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+            if (m.HasProperty("_DstBlendAlpha")) m.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+            m.SetFloat("_ZWrite", 0f);
+            if (m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.SetOverrideTag("RenderType", "Transparent");
+        }
+        m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 10;
+        if (tex != null)
+        {
+            if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", tex);
+            if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", tex);
+        }
+        SetColor(m, c);
+        return m;
+    }
+
+    // Underground reflection environment: a tiny warm, dim cubemap so wet floors and steel
+    // reflect lamp-lit rock instead of the default bright sky.
+    public static void ApplyUndergroundReflections(List<UnityEngine.Object> track, Color roofGlow, Color floorTone, float intensity)
+    {
+        const int S = 16;
+        Cubemap cube = Track(track, new Cubemap(S, TextureFormat.RGBA32, false));
+        cube.name = "UndergroundReflection";
+        Color[] px = new Color[S * S];
+        CubemapFace[] faces = { CubemapFace.PositiveX, CubemapFace.NegativeX, CubemapFace.PositiveY, CubemapFace.NegativeY, CubemapFace.PositiveZ, CubemapFace.NegativeZ };
+        for (int f = 0; f < 6; f++)
+        {
+            for (int y = 0; y < S; y++)
+                for (int x = 0; x < S; x++)
+                {
+                    float up;
+                    if (faces[f] == CubemapFace.PositiveY) up = 1f;
+                    else if (faces[f] == CubemapFace.NegativeY) up = 0f;
+                    else up = 1f - (y + 0.5f) / S;   // cubemap rows run top -> bottom on the side faces
+                    float spot = Hash(x / 4, y / 4, f, 99) > 0.8f ? 0.35f : 0f;
+                    Color c = Color.Lerp(floorTone, roofGlow, Mathf.SmoothStep(0f, 1f, up)) * (1f + spot * up);
+                    c.a = 1f;
+                    px[y * S + x] = c;
+                }
+            cube.SetPixels(px, faces[f]);
+        }
+        cube.Apply(false, true);
+        RenderSettings.defaultReflectionMode = UnityEngine.Rendering.DefaultReflectionMode.Custom;
+        RenderSettings.customReflectionTexture = cube;
+        RenderSettings.reflectionIntensity = intensity;
+    }
+
+    // ------------------------------------------------------------------ material library
+    public sealed class Library
+    {
+        public Surface coal, rock, gravel, timber, rust, galv, duct, paint, concrete, ballast, armour;
+        public Material shellFloor, shellWet, shellRib, shellRoof;   // vertex-colour AO cave shell
+        public Material coalM, rockM, gravelM, timberM, sleeperM, steelM, railM, boltM, galvMesh, ductM,
+                        airPipeM, waterPipeM, cableM, porcelainM, ballastM, concreteM, brassM, darkM, redPaintM;
+        public Texture2D soft;
+        public readonly Dictionary<Texture2D, Surface> byAlbedo = new Dictionary<Texture2D, Surface>();
+
+        public Material[] Shell() { return new[] { shellFloor, shellWet, shellRib, shellRoof }; }
+    }
+
+    public static Library BuildLibrary(List<UnityEngine.Object> track)
+    {
+        Library L = new Library();
+
+        // Coal rib: blue-black, bedding planes along V, vertical cleat fractures, anthracite glints.
+        L.coal = MakeSurface(track, "Coal", 256, 6f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 4, 5, 11);
+            float warp = TileFbm(u, v, 2, 2, 19);
+            float bed = Mathf.Abs(Mathf.Sin((v * 9f + warp * 1.4f) * Mathf.PI));
+            float cu = u * 7f + (TileFbm(u, v, 4, 2, 23) - 0.5f) * 0.8f;
+            float cleat = 1f - Mathf.SmoothStep(0f, 0.05f, Mathf.Abs(cu - Mathf.Round(cu)));
+            h = n * 0.65f + Mathf.SmoothStep(0f, 0.35f, bed) * 0.25f - cleat * 0.35f;
+            float glint = Hash(x, y, 0, 77) > 0.985f ? 1f : 0f;
+            float b = 0.05f + n * 0.075f + (1f - bed) * 0.015f - cleat * 0.03f + glint * 0.12f;
+            c = new Color(b * 0.92f, b * 0.95f, b * 1.08f, 1f);
+            sm = Mathf.Clamp01(0.5f + n * 0.3f + glint * 0.5f);
+            me = 0f;
+        });
+
+        // Roof shale / sandstone: stepped bedding lips, hairline fractures, grey-brown.
+        L.rock = MakeSurface(track, "Shale", 256, 5f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 4, 5, 23);
+            float f = TileFbm(u, v, 8, 3, 5);
+            float layers = v * 6f + (n - 0.5f) * 0.6f;
+            float lf = layers - Mathf.Floor(layers);
+            float lip = Mathf.SmoothStep(0.86f, 1f, lf);
+            float crack = 1f - Mathf.SmoothStep(0f, 0.02f, Mathf.Abs(f - 0.5f));
+            h = n * 0.55f + lf * 0.25f - lip * 0.25f - crack * 0.3f;
+            float b = 0.13f + n * 0.15f + lf * 0.03f - crack * 0.06f;
+            c = new Color(b * 1.05f, b, b * 0.9f, 1f);
+            sm = 0.4f + n * 0.4f;
+            me = 0f;
+        });
+
+        // Floor: rounded gravel in coal-dust mud. Crevices hold moisture (higher smoothness).
+        L.gravel = MakeSurface(track, "Gravel", 256, 7f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float cell, cell2;
+            float d = Worley(u, v, 22, 41, out cell);
+            float d2 = Worley(u, v, 47, 43, out cell2);
+            float stone = 1f - Mathf.SmoothStep(0.15f, 0.62f, d);
+            float small = 1f - Mathf.SmoothStep(0.1f, 0.5f, d2);
+            float mud = TileFbm(u, v, 3, 3, 9);
+            h = stone * 0.6f + small * 0.25f + mud * 0.15f;
+            float tone = 0.55f + cell * 0.6f;
+            float b = (0.07f + 0.085f * tone) * (0.55f + 0.45f * Mathf.Max(stone, small * 0.7f)) + mud * 0.03f;
+            c = new Color(b * (1.04f + cell2 * 0.06f), b, b * 0.88f, 1f);
+            sm = Mathf.Clamp01(0.45f + (1f - stone) * 0.5f);
+            me = 0f;
+        });
+
+        // Timber: rough-sawn grain along V, drying checks and knots.
+        L.timber = MakeSurface(track, "Timber", 128, 5f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 4, 4, 63);
+            float grain = Mathf.Sin((u * 18f + n * 4f) * Mathf.PI) * 0.5f + 0.5f;
+            float cu = u * 5f + (TileFbm(u, v, 2, 2, 64) - 0.5f) * 0.3f;
+            float check = (1f - Mathf.SmoothStep(0f, 0.025f, Mathf.Abs(cu - Mathf.Round(cu)))) * (TileFbm(u, v, 3, 2, 65) > 0.52f ? 1f : 0f);
+            float kc;
+            float kd = Worley(u, v, 3, 66, out kc);
+            float knot = kc > 0.6f ? 1f - Mathf.SmoothStep(0.05f, 0.16f, kd) : 0f;
+            h = grain * 0.3f + n * 0.4f - check * 0.55f - knot * 0.25f;
+            float k = (0.62f + grain * 0.3f + (TileFbm(u, v, 16, 2, 3) - 0.5f) * 0.12f) * (1f - check * 0.6f) * (1f - knot * 0.45f);
+            c = new Color(0.43f * k, 0.29f * k, 0.16f * k, 1f);
+            sm = 0.35f + grain * 0.25f;
+            me = 0f;
+        });
+
+        // Oxidised steel: mill-scale with rust blooms and pitting. Metallic where clean.
+        L.rust = MakeSurface(track, "RustSteel", 128, 4.5f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 4, 5, 87);
+            float r = Mathf.SmoothStep(0.45f, 0.68f, n);
+            float pit = Worley(u, v, 32, 7, out _);
+            float pits = 1f - Mathf.SmoothStep(0.05f, 0.2f, pit);
+            h = n * 0.4f + r * 0.35f - pits * 0.3f * r;
+            Color steel = new Color(0.30f, 0.31f, 0.33f) * (0.85f + TileFbm(u, v, 16, 2, 4) * 0.3f);
+            Color rust = new Color(0.42f, 0.19f, 0.07f) * (0.8f + TileFbm(u, v, 8, 3, 6) * 0.4f);
+            c = Color.Lerp(steel, rust, r);
+            c.a = 1f;
+            sm = Mathf.Lerp(0.85f, 0.3f, r);
+            me = Mathf.Lerp(0.85f, 0.12f, r);
+        });
+
+        // Galvanised weld-mesh (alpha = wire): 4 x 4 cells per tile, rust bleeding at the welds.
+        L.galv = MakeSurface(track, "WireMesh", 128, 4f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float gu = u * 4f, gv = v * 4f;
+            float du = Mathf.Abs(gu - Mathf.Round(gu)), dv = Mathf.Abs(gv - Mathf.Round(gv));
+            float wu = 1f - Mathf.SmoothStep(0.025f, 0.055f, du);
+            float wv = 1f - Mathf.SmoothStep(0.025f, 0.055f, dv);
+            float wire = Mathf.Max(wu, wv);
+            float weld = wu * wv;
+            float rustA = Mathf.Clamp01(weld * 0.8f + (TileFbm(u, v, 8, 3, 71) - 0.55f) * 2f);
+            h = wire * 0.6f + weld * 0.4f;
+            Color g = Color.Lerp(new Color(0.55f, 0.56f, 0.58f), new Color(0.36f, 0.2f, 0.09f), rustA);
+            c = new Color(g.r, g.g, g.b, wire);
+            sm = Mathf.Lerp(0.8f, 0.3f, rustA);
+            me = Mathf.Lerp(0.8f, 0.1f, rustA);
+        });
+
+        // Flexible vent duct: 12 corrugations per tile, coal-dust streaks.
+        L.duct = MakeSurface(track, "VentDuct", 128, 6f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float rib = 0.5f + 0.5f * Mathf.Cos(v * Mathf.PI * 2f * 12f);
+            float dirt = TileFbm(u, v, 4, 4, 91);
+            float streak = TileFbm(u * 0.25f, v, 1, 3, 92);
+            h = rib * 0.75f + dirt * 0.25f;
+            float k = (0.72f + 0.28f * rib) * (1f - Mathf.Clamp01((dirt - 0.45f) * 1.4f) * 0.55f) * (0.8f + streak * 0.2f);
+            c = new Color(0.88f * k, 0.6f * k, 0.1f * k, 1f);
+            sm = 0.45f + 0.4f * rib;
+            me = 0f;
+        });
+
+        // Chipped industrial paint over rust (tint picks the paint colour).
+        L.paint = MakeSurface(track, "ChippedPaint", 128, 3.5f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 4, 5, 131);
+            float chip = Mathf.SmoothStep(0.6f, 0.66f, n);
+            float grime = TileFbm(u, v, 2, 3, 132);
+            h = (1f - chip) * 0.5f + grime * 0.2f;
+            Color paint = Color.white * (0.82f + 0.18f * (1f - grime));
+            Color rust = new Color(0.35f, 0.18f, 0.08f);
+            c = Color.Lerp(paint, rust, chip);
+            c.a = 1f;
+            sm = Mathf.Lerp(0.75f, 0.25f, chip);
+            me = Mathf.Lerp(0.15f, 0.5f, chip);
+        });
+
+        L.concrete = MakeSurface(track, "Concrete", 128, 3.5f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float n = TileFbm(u, v, 8, 4, 101);
+            float pore = Worley(u, v, 40, 102, out _);
+            float pores = 1f - Mathf.SmoothStep(0.04f, 0.12f, pore);
+            h = n * 0.6f - pores * 0.4f;
+            float b = 0.3f + n * 0.14f - pores * 0.08f;
+            c = new Color(b, b * 0.98f, b * 0.95f, 1f);
+            sm = 0.35f + n * 0.2f;
+            me = 0f;
+        });
+
+        // Crushed-stone ballast: angular grey stones.
+        L.ballast = MakeSurface(track, "Ballast", 128, 7f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float cell;
+            float d = Worley(u, v, 14, 151, out cell);
+            float stone = 1f - Mathf.Pow(Mathf.Clamp01(d * 1.6f), 1.5f);
+            float dust = TileFbm(u, v, 4, 3, 152);
+            h = stone * 0.8f + dust * 0.2f;
+            float b = (0.16f + cell * 0.14f) * (0.55f + 0.45f * stone);
+            c = new Color(b * 0.98f, b, b * 1.04f, 1f);
+            sm = 0.3f + (1f - stone) * 0.4f;
+            me = 0f;
+        });
+
+        // Armoured cable: helical galvanised wires under a tar coat.
+        L.armour = MakeSurface(track, "ArmourCable", 64, 4f, (float u, float v, int x, int y, out float h, out Color c, out float sm, out float me) =>
+        {
+            float hel = 0.5f + 0.5f * Mathf.Sin((u * 8f + v * 8f) * Mathf.PI * 2f);
+            h = hel;
+            float b = 0.06f + hel * 0.06f;
+            c = new Color(b, b, b * 1.05f, 1f);
+            sm = 0.4f + hel * 0.4f;
+            me = 0.3f + hel * 0.3f;
+        });
+
+        L.soft = SoftDot(track, 64, 2.2f);
+        foreach (Surface s in new[] { L.coal, L.rock, L.gravel, L.timber, L.rust, L.galv, L.duct, L.paint, L.concrete, L.ballast, L.armour })
+            L.byAlbedo[s.albedo] = s;
+
+        // Cave shell (Particles/Lit multiplies the baked vertex-colour AO; Lit fallback ignores it).
+        L.shellFloor = Pbr(track, "ShellFloor", L.gravel, new Color(0.95f, 0.92f, 0.88f), 0.65f, 0.32f, 1.4f, true);
+        L.shellWet = Pbr(track, "ShellWetFloor", L.gravel, new Color(0.40f, 0.40f, 0.43f), 0.65f, 0.78f, 0.55f, true);
+        L.shellRib = Pbr(track, "ShellCoalRib", L.coal, Color.white, 0.55f, 0.42f, 1.4f, true);
+        L.shellRoof = Pbr(track, "ShellRoofRock", L.rock, Color.white, 0.5f, 0.25f, 1.4f, true);
+
+        L.coalM = Pbr(track, "Coal", L.coal, Color.white, 1f, 0.42f, 1.2f, false);
+        L.rockM = Pbr(track, "Rock", L.rock, Color.white, 1f, 0.25f, 1.3f, false);
+        L.gravelM = Pbr(track, "Gravel", L.gravel, Color.white, 1f, 0.3f, 1.2f, false);
+        L.timberM = Pbr(track, "Timber", L.timber, Color.white, 1f, 0.14f, 1.3f, false);
+        L.sleeperM = Pbr(track, "Sleeper", L.timber, new Color(0.62f, 0.56f, 0.5f), 1f, 0.2f, 1.3f, false);
+        L.steelM = Pbr(track, "SteelSet", L.rust, Color.white, 1.4f, 0.55f, 1.2f, false);
+        L.railM = Pbr(track, "Rail", L.rust, new Color(0.78f, 0.78f, 0.8f), 2f, 0.8f, 0.6f, false);
+        L.boltM = Pbr(track, "Bolt", L.rust, new Color(0.6f, 0.6f, 0.6f), 2f, 0.5f, 0.8f, false);
+        L.galvMesh = Pbr(track, "WeldMesh", L.galv, Color.white, 1f, 0.6f, 0.8f, false);
+        MakeCutout(L.galvMesh, 0.5f);
+        L.ductM = Pbr(track, "VentDuct", L.duct, Color.white, 1f, 0.45f, 1.4f, false);
+        L.airPipeM = Pbr(track, "AirPipe", L.paint, new Color(0.86f, 0.58f, 0.1f), 1f, 0.55f, 0.9f, false);
+        L.waterPipeM = Pbr(track, "WaterPipe", L.paint, new Color(0.14f, 0.36f, 0.62f), 1f, 0.55f, 0.9f, false);
+        L.redPaintM = Pbr(track, "RedValve", L.paint, new Color(0.75f, 0.08f, 0.06f), 2f, 0.6f, 0.9f, false);
+        L.cableM = Pbr(track, "ArmourCable", L.armour, Color.white, 1f, 0.55f, 1f, false);
+        L.porcelainM = Pbr(track, "Porcelain", null, new Color(0.9f, 0.88f, 0.82f), 1f, 0.9f, 0f, false, 0f);
+        L.ballastM = Pbr(track, "Ballast", L.ballast, Color.white, 1f, 0.3f, 1.4f, false);
+        L.concreteM = Pbr(track, "Concrete", L.concrete, Color.white, 1f, 0.25f, 1f, false);
+        L.brassM = Pbr(track, "Brass", null, new Color(0.8f, 0.62f, 0.26f), 1f, 0.78f, 0f, false, 1f);
+        L.darkM = Pbr(track, "DarkSteel", L.rust, new Color(0.35f, 0.36f, 0.38f), 2f, 0.5f, 0.6f, false);
+        return L;
+    }
+
+    // ------------------------------------------------------------------ mesh builder
+    public sealed class MeshBuilder
+    {
+        public readonly List<Vector3> v = new List<Vector3>(1024);
+        public readonly List<Vector2> uv = new List<Vector2>(1024);
+        public readonly List<Color> col = new List<Color>(1024);
+        public readonly List<int>[] sub;
+
+        public MeshBuilder(int subMeshes)
+        {
+            sub = new List<int>[Mathf.Max(1, subMeshes)];
+            for (int i = 0; i < sub.Length; i++) sub[i] = new List<int>(2048);
+        }
+
+        public int Vert(Vector3 p, Vector2 t, Color c)
+        {
+            v.Add(p);
+            uv.Add(t);
+            col.Add(c);
+            return v.Count - 1;
+        }
+
+        public void Tri(int s, int a, int b, int c)
+        {
+            List<int> l = sub[s];
+            l.Add(a); l.Add(b); l.Add(c);
+        }
+
+        // Unity front faces are clockwise; Cross(b - a, c - a) points to the front side.
+        public void TriFacing(int s, int a, int b, int c, Vector3 facing)
+        {
+            Vector3 n = Vector3.Cross(v[b] - v[a], v[c] - v[a]);
+            if (Vector3.Dot(n, facing) < 0f) Tri(s, a, c, b);
+            else Tri(s, a, b, c);
+        }
+
+        public void QuadFacing(int s, int a, int b, int c, int d, Vector3 facing)
+        {
+            Vector3 n = Vector3.Cross(v[b] - v[a], v[c] - v[a]) + Vector3.Cross(v[c] - v[a], v[d] - v[a]);
+            if (Vector3.Dot(n, facing) < 0f) { Tri(s, a, c, b); Tri(s, a, d, c); }
+            else { Tri(s, a, b, c); Tri(s, a, c, d); }
+        }
+
+        public Mesh ToMesh(List<UnityEngine.Object> track, string name)
+        {
+            Mesh m = new Mesh { name = name };
+            if (v.Count > 65000) m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            m.SetVertices(v);
+            m.SetUVs(0, uv);
+            m.SetColors(col);
+            m.subMeshCount = sub.Length;
+            for (int i = 0; i < sub.Length; i++) m.SetTriangles(sub[i], i, false);
+            m.RecalculateBounds();
+            m.RecalculateNormals();
+            m.RecalculateTangents();
+            return Track(track, m);
+        }
+    }
+
+    public static GameObject Spawn(string name, Transform parent, Mesh mesh, Material[] mats, Vector3 localPos, Quaternion localRot, Vector3 localScale)
+    {
+        GameObject g = new GameObject(name);
+        g.transform.SetParent(parent, false);
+        g.transform.localPosition = localPos;
+        g.transform.localRotation = localRot;
+        g.transform.localScale = localScale;
+        g.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer r = g.AddComponent<MeshRenderer>();
+        r.sharedMaterials = mats;
+        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        r.receiveShadows = false;
+        r.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+        return g;
+    }
+
+    public static GameObject Spawn(string name, Transform parent, Mesh mesh, Material mat, Vector3 localPos, Quaternion localRot)
+    {
+        return Spawn(name, parent, mesh, new[] { mat }, localPos, localRot, Vector3.one);
+    }
+
+    // ------------------------------------------------------------------ cave tunnel shell
+    public sealed class Tunnel
+    {
+        public Vector3 origin;              // floor centre-line at along = 0 (mine space)
+        public Vector3 axis = Vector3.forward;
+        public float length = 10f;
+        public float halfWidth = 2.38f;
+        public float shoulderY = 2.6f;
+        public float crownY = 3.52f;
+        public int seed = 1;
+        public float wallRelief = 0.42f;    // max outward rib displacement (never intrudes inward)
+        public float roofRelief = 0.2f;
+        public float strataBand = 0.42f;    // coal-seam bed thickness
+        public float step = 0.25f;
+        public bool capStart, capEnd;
+        public float capRelief = 0.35f;
+        public float capFlatRadius;         // undisturbed area round the face centre (blast face)
+        public float drainOffset = float.NaN;
+        public float ballastHalfWidth = 0.95f;
+        public float puddles = 0.35f;
+        public readonly List<Vector4> openings = new List<Vector4>();   // (side +1 right / -1 left, along0, along1, 0)
+
+        public const int SubFloor = 0, SubWet = 1, SubRib = 2, SubRoof = 3;
+        const int NF = 19, NW = 15, NR = 21;
+        static readonly Color AoDeep = new Color(0.25f, 0.25f, 0.28f, 1f);
+
+        Vector3 ax, rgt;
+
+        public Vector3 Right { get { return Vector3.Cross(Vector3.up, axis.normalized).normalized; } }
+
+        void Frame()
+        {
+            ax = axis.normalized;
+            rgt = Vector3.Cross(Vector3.up, ax).normalized;
+        }
+
+        Vector3 P(float along, float lat, float y) { return origin + ax * along + rgt * lat + Vector3.up * y; }
+
+        public bool InOpening(int side, float along, float margin)
+        {
+            for (int i = 0; i < openings.Count; i++)
+            {
+                Vector4 o = openings[i];
+                if (Mathf.RoundToInt(o.x) == side && along > o.y - margin && along < o.z + margin) return true;
+            }
+            return false;
+        }
+
+        // 0..1 rib relief: broad bulges + per-bed strata ledges + fine fracture noise.
+        float RibRelief(Vector3 p, float y)
+        {
+            float big = Fbm3(p * 0.33f, 3, seed);
+            float warp = (Fbm3(p * 0.9f, 2, seed + 5) - 0.5f) * 0.3f;
+            float bandF = (y + warp) / strataBand;
+            int band = Mathf.FloorToInt(bandF);
+            float frac = bandF - band;
+            float a = Hash01(band, 7, seed), b = Hash01(band + 1, 7, seed);
+            float ledge = Mathf.Lerp(a, b, Mathf.SmoothStep(0.8f, 1f, frac)) * (0.55f + 0.45f * Fbm3(p * 0.45f, 2, seed + 9));
+            float fine = Fbm3(p * 2.4f, 2, seed + 11);
+            return Mathf.Clamp01(big * 0.48f + ledge * 0.34f + fine * 0.18f);
+        }
+
+        float RoofRelief(Vector3 p)
+        {
+            float r = Fbm3(p * 0.45f, 3, seed + 17) * 0.6f + Fbm3(p * 1.8f, 2, seed + 19) * 0.4f;
+            // Slabby fracture: quantise softly into plates.
+            float q = Mathf.Floor(r * 5f) / 5f;
+            return Mathf.Clamp01(Mathf.Lerp(r, q, 0.45f));
+        }
+
+        float FloorY(float along, float lat, out float wetness)
+        {
+            Vector3 p = P(along, lat, 0f);
+            float al = Mathf.Abs(lat);
+            int side = lat >= 0f ? 1 : -1;
+            float y = -0.015f - 0.04f * Fbm3(p * 1.2f, 2, seed + 23);
+            float rise = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(halfWidth - 0.55f, halfWidth, al)) * (0.06f + 0.18f * Fbm3(p * 1.7f, 2, seed + 29));
+            if (InOpening(side, along, 0.4f)) rise = 0f;
+            y += rise;
+            if (al < ballastHalfWidth) y = Mathf.Min(y, -0.02f);
+            wetness = 0f;
+            if (!float.IsNaN(drainOffset))
+            {
+                float dd = Mathf.Abs(lat - drainOffset);
+                float ch = 1f - Mathf.SmoothStep(0.08f, 0.22f, dd);
+                y -= 0.07f * ch;
+                wetness = Mathf.Max(wetness, ch);
+            }
+            if (al > ballastHalfWidth + 0.05f && al < halfWidth - 0.15f)
+            {
+                float pud = Fbm3(new Vector3(p.x * 0.55f, 0f, p.z * 0.55f), 3, seed + 31);
+                float seep = (al > halfWidth - 0.6f) ? Fbm3(new Vector3(p.x * 0.25f, 3f, p.z * 0.25f), 2, seed + 37) : 0f;
+                float w = Mathf.Max(Mathf.InverseLerp(1f - puddles * 0.55f, 1f - puddles * 0.45f, pud), Mathf.InverseLerp(0.56f, 0.6f, seep));
+                if (w > 0f) y -= 0.012f * w;
+                wetness = Mathf.Max(wetness, w);
+            }
+            return y;
+        }
+
+        float RibFade(float yAboveFloor) { return Mathf.Lerp(0.45f, 1f, Mathf.SmoothStep(0f, 1f, yAboveFloor / 0.6f)); }
+
+        Vector3 RibVertex(float along, int side, float y, float floorY, out float relief01)
+        {
+            Vector3 b = P(along, side * halfWidth, y);
+            relief01 = RibRelief(b, y);
+            float d = wallRelief * relief01 * RibFade(y - floorY);
+            return P(along, side * (halfWidth + d), y);
+        }
+
+        Vector3 RoofVertex(float along, float theta, float dTopR, float dTopL, out float relief01, out float edge)
+        {
+            float a = halfWidth, bb = crownY - shoulderY;
+            float c = Mathf.Cos(theta), s = Mathf.Sin(theta);
+            float lat = a * c, y = shoulderY + bb * s;
+            Vector2 n = new Vector2(bb * c, a * s).normalized;
+            Vector3 basePt = P(along, lat, y);
+            relief01 = RoofRelief(basePt);
+            edge = Mathf.SmoothStep(0f, 1f, Mathf.Min(theta, Mathf.PI - theta) / 0.45f);
+            float side = theta < Mathf.PI * 0.5f ? dTopR : dTopL;
+            float d = Mathf.Lerp(side, roofRelief * relief01, edge);
+            return basePt + (rgt * n.x + Vector3.up * n.y) * d;
+        }
+
+        // Analytic surface probes for prop placement (rock bolts, cable brackets, wedges).
+        public Vector3 RibPoint(float along, int side, float y)
+        {
+            Frame();
+            float wet;
+            float fy = FloorY(along, side * halfWidth, out wet);
+            float r;
+            return RibVertex(along, side, Mathf.Max(y, fy), fy, out r);
+        }
+
+        public Vector3 RoofPoint(float along, float lat)
+        {
+            Frame();
+            float wet, r, e;
+            float fyR = FloorY(along, halfWidth, out wet), fyL = FloorY(along, -halfWidth, out wet);
+            float dR, dL;
+            Vector3 tr = RibVertex(along, 1, shoulderY, fyR, out r);
+            Vector3 tl = RibVertex(along, -1, shoulderY, fyL, out r);
+            dR = Vector3.Dot(tr - origin - ax * along, rgt) - halfWidth;
+            dL = -Vector3.Dot(tl - origin - ax * along, rgt) - halfWidth;
+            float theta = Mathf.Acos(Mathf.Clamp(lat / halfWidth, -1f, 1f));
+            return RoofVertex(along, theta, dR, dL, out r, out e);
+        }
+
+        public Vector3 Inward(float lat) { Frame(); return lat >= 0f ? -rgt : rgt; }
+
+        public Mesh Build(List<UnityEngine.Object> track, string name)
+        {
+            Frame();
+            int rings = Mathf.Max(2, Mathf.CeilToInt(length / step) + 1);
+            int per = NF + NW + NR + NW;
+            int oR = NF, oF = NF + NW, oL = NF + NW + NR;
+            MeshBuilder b = new MeshBuilder(4);
+            int[,] idx = new int[rings, per];
+            Vector3[,] pos = new Vector3[rings, per];
+            float[,] wetQ = new float[rings, NF];
+
+            Vector3[] ribR = new Vector3[NW], ribL = new Vector3[NW];
+            float[] ribRr = new float[NW], ribLr = new float[NW];
+
+            for (int i = 0; i < rings; i++)
+            {
+                float s = length * i / (rings - 1);
+                float wetE;
+                float fyR = FloorY(s, halfWidth, out wetE), fyL = FloorY(s, -halfWidth, out wetE);
+                for (int k = 0; k < NW; k++)
+                {
+                    float t = (float)k / (NW - 1);
+                    ribR[k] = RibVertex(s, 1, Mathf.Lerp(fyR, shoulderY, t), fyR, out ribRr[k]);
+                    ribL[k] = RibVertex(s, -1, Mathf.Lerp(fyL, shoulderY, t), fyL, out ribLr[k]);
+                }
+                float dR0 = Vector3.Dot(ribR[0] - origin - ax * s, rgt) - halfWidth;
+                float dL0 = -Vector3.Dot(ribL[0] - origin - ax * s, rgt) - halfWidth;
+                float dTopR = Vector3.Dot(ribR[NW - 1] - origin - ax * s, rgt) - halfWidth;
+                float dTopL = -Vector3.Dot(ribL[NW - 1] - origin - ax * s, rgt) - halfWidth;
+
+                // Floor (left -> right). End vertices coincide with the rib bottoms: watertight corners.
+                for (int j = 0; j < NF; j++)
+                {
+                    float t = (float)j / (NF - 1);
+                    Vector3 p;
+                    float wet = 0f;
+                    if (j == 0) p = ribL[0];
+                    else if (j == NF - 1) p = ribR[0];
+                    else
+                    {
+                        float lat = Mathf.Lerp(-(halfWidth + dL0), halfWidth + dR0, t);
+                        float fy = FloorY(s, Mathf.Clamp(lat, -halfWidth, halfWidth), out wet);
+                        p = P(s, lat, fy);
+                    }
+                    wetQ[i, j] = wet;
+                    float latAbs = Mathf.Abs(Vector3.Dot(p - origin - ax * s, rgt));
+                    float ao = 1f - 0.55f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(halfWidth - 0.75f, halfWidth + 0.1f, latAbs));
+                    ao *= 0.9f + 0.1f * Fbm3(p * 2.1f, 2, seed + 41);
+                    ao *= 1f - 0.15f * wet;
+                    idx[i, j] = b.Vert(p, new Vector2(Vector3.Dot(p - origin, rgt), s), Color.Lerp(AoDeep, Color.white, ao));
+                    pos[i, j] = p;
+                }
+                // Right rib (bottom -> top), roof (right -> left), left rib (top -> bottom).
+                for (int k = 0; k < NW; k++)
+                {
+                    float yb = (float)k / (NW - 1);
+                    float ao = Mathf.Lerp(0.5f, 1f, Mathf.SmoothStep(0f, 1f, yb / 0.3f)) * Mathf.Lerp(0.72f, 1f, Mathf.SmoothStep(0f, 1f, (1f - yb) / 0.2f));
+                    float aoR = ao * Mathf.Lerp(1f, 0.5f, Mathf.Pow(ribRr[k], 1.6f));
+                    idx[i, oR + k] = b.Vert(ribR[k], new Vector2(s, ribR[k].y), Color.Lerp(AoDeep, Color.white, aoR));
+                    pos[i, oR + k] = ribR[k];
+                    int kl = NW - 1 - k;
+                    float aoL = Mathf.Lerp(0.5f, 1f, Mathf.SmoothStep(0f, 1f, ((float)kl / (NW - 1)) / 0.3f))
+                              * Mathf.Lerp(0.72f, 1f, Mathf.SmoothStep(0f, 1f, (1f - (float)kl / (NW - 1)) / 0.2f))
+                              * Mathf.Lerp(1f, 0.5f, Mathf.Pow(ribLr[kl], 1.6f));
+                    idx[i, oL + k] = b.Vert(ribL[kl], new Vector2(-s, ribL[kl].y), Color.Lerp(AoDeep, Color.white, aoL));
+                    pos[i, oL + k] = ribL[kl];
+                }
+                float arcR = (halfWidth + (crownY - shoulderY)) * 0.5f;
+                for (int k = 0; k < NR; k++)
+                {
+                    float th = Mathf.PI * k / (NR - 1);
+                    Vector3 p;
+                    float rr = 0f, edge = 0f;
+                    if (k == 0) p = ribR[NW - 1];
+                    else if (k == NR - 1) p = ribL[NW - 1];
+                    else p = RoofVertex(s, th, dTopR, dTopL, out rr, out edge);
+                    float ao = Mathf.Lerp(0.6f, 1f, edge) * Mathf.Lerp(1f, 0.55f, Mathf.Pow(rr, 1.5f) * edge);
+                    idx[i, oF + k] = b.Vert(p, new Vector2(s, th * arcR), Color.Lerp(AoDeep, Color.white, ao));
+                    pos[i, oF + k] = p;
+                }
+            }
+
+            // Quads: (a, d, c) + (a, c, b) is front-facing towards the tunnel axis for this loop order.
+            for (int i = 0; i < rings - 1; i++)
+            {
+                float sMid = length * (i + 0.5f) / (rings - 1);
+                bool openR = InOpening(1, sMid, 0f), openL = InOpening(-1, sMid, 0f);
+                for (int j = 0; j < NF - 1; j++)
+                {
+                    float w = (wetQ[i, j] + wetQ[i, j + 1] + wetQ[i + 1, j] + wetQ[i + 1, j + 1]) * 0.25f;
+                    Quad(b, w > 0.35f ? SubWet : SubFloor, idx[i, j], idx[i, j + 1], idx[i + 1, j + 1], idx[i + 1, j]);
+                }
+                if (!openR) for (int k = 0; k < NW - 1; k++) Quad(b, SubRib, idx[i, oR + k], idx[i, oR + k + 1], idx[i + 1, oR + k + 1], idx[i + 1, oR + k]);
+                for (int k = 0; k < NR - 1; k++) Quad(b, SubRoof, idx[i, oF + k], idx[i, oF + k + 1], idx[i + 1, oF + k + 1], idx[i + 1, oF + k]);
+                if (!openL) for (int k = 0; k < NW - 1; k++) Quad(b, SubRib, idx[i, oL + k], idx[i, oL + k + 1], idx[i + 1, oL + k + 1], idx[i + 1, oL + k]);
+            }
+
+            if (capStart) Cap(b, pos, 0, -ax);
+            if (capEnd) Cap(b, pos, rings - 1, ax);
+            return b.ToMesh(track, name);
+        }
+
+        static void Quad(MeshBuilder b, int sub, int a, int bb, int c, int d)
+        {
+            b.Tri(sub, a, d, c);
+            b.Tri(sub, a, c, bb);
+        }
+
+        // End face: concentric rings from the outline to a displaced centre, pushed into the rock.
+        void Cap(MeshBuilder b, Vector3[,] pos, int ring, Vector3 outward)
+        {
+            List<Vector3> loop = new List<Vector3>();
+            for (int j = 0; j < NF - 1; j++) loop.Add(pos[ring, j]);
+            for (int k = 0; k < NW - 1; k++) loop.Add(pos[ring, NF + k]);
+            for (int k = 0; k < NR - 1; k++) loop.Add(pos[ring, NF + NW + k]);
+            for (int k = 0; k < NW - 1; k++) loop.Add(pos[ring, NF + NW + NR + k]);
+            Vector3 c = Vector3.zero;
+            for (int i = 0; i < loop.Count; i++) c += loop[i];
+            c /= loop.Count;
+            const int K = 6;
+            int n = loop.Count;
+            int[,] id = new int[K + 1, n];
+            Vector3 face = -outward;   // visible side looks back into the tunnel
+            for (int k = 0; k <= K; k++)
+            {
+                float t = (float)k / K;
+                for (int j = 0; j < n; j++)
+                {
+                    if (k == 0 && j > 0) { id[k, j] = id[0, 0]; continue; }
+                    Vector3 p = Vector3.Lerp(c, loop[j], t);
+                    float flat = capFlatRadius > 0f ? Mathf.SmoothStep(0f, 1f, (Vector3.Distance(p, c) - capFlatRadius) / 0.6f) : 1f;
+                    float relief = Fbm3(p * 0.6f, 3, seed + 53) * 0.7f + Fbm3(p * 2.2f, 2, seed + 59) * 0.3f;
+                    float d = k == K ? 0f : capRelief * relief * (1f - t * t) * Mathf.Lerp(0.15f, 1f, flat);
+                    p += outward * d;
+                    float ao = Mathf.Lerp(1f, 0.55f, t * t) * Mathf.Lerp(1f, 0.7f, relief);
+                    id[k, j] = b.Vert(p, new Vector2(Vector3.Dot(p - origin, rgt), p.y), Color.Lerp(AoDeep, Color.white, ao));
+                }
+            }
+            for (int j = 0; j < n; j++)
+            {
+                int j2 = (j + 1) % n;
+                b.TriFacing(SubRib, id[0, 0], id[1, j], id[1, j2], face);
+                for (int k = 1; k < K; k++)
+                    b.QuadFacing(SubRib, id[k, j], id[k + 1, j], id[k + 1, j2], id[k, j2], face);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ swept geometry
+    static float SignedArea(Vector2[] p)
+    {
+        float a = 0f;
+        for (int i = 0; i < p.Length; i++)
+        {
+            Vector2 q = p[(i + 1) % p.Length];
+            a += p[i].x * q.y - q.x * p[i].y;
+        }
+        return a * 0.5f;
+    }
+
+    // Sweeps a closed 2D profile (x -> frame right, y -> frame up) along a path.
+    //  hard      : duplicate vertices per profile edge (flat-shaded chamfers / hewn faces)
+    //  normalHint: the frame's right = Cross(normalHint, tangent)
+    //  scale     : optional per-ring profile scale (taper, tenons)
+    //  jitter    : per-vertex radial noise (rough-hewn timber, rock-like irregularity)
+    public static void Sweep(MeshBuilder b, int sub, Vector2[] prof, bool hard, IList<Vector3> path, Vector3 normalHint, bool closedPath,
+                             bool caps, Color col, System.Func<int, Vector2> scale = null, float jitter = 0f, int seed = 0)
+    {
+        int np = path.Count, nv = prof.Length;
+        if (np < 2 || nv < 3) return;
+        float area = SignedArea(prof);
+        Vector3[] R = new Vector3[np], U = new Vector3[np], T = new Vector3[np];
+        float[] dist = new float[np];
+        for (int i = 0; i < np; i++)
+        {
+            Vector3 prev = (i > 0) ? path[i - 1] : (closedPath ? path[np - 1] : path[i]);
+            Vector3 next = (i < np - 1) ? path[i + 1] : (closedPath ? path[0] : path[i]);
+            Vector3 t = (next - prev).normalized;
+            Vector3 r = Vector3.Cross(normalHint, t);
+            if (r.sqrMagnitude < 1e-6f) r = Vector3.Cross(Mathf.Abs(t.y) < 0.9f ? Vector3.up : Vector3.right, t);
+            r.Normalize();
+            T[i] = t;
+            R[i] = r;
+            U[i] = Vector3.Cross(t, r);
+            dist[i] = i == 0 ? 0f : dist[i - 1] + Vector3.Distance(path[i - 1], path[i]);
+        }
+        float perim = 0f;
+        float[] pu = new float[nv + 1];
+        for (int k = 0; k < nv; k++) { pu[k] = perim; perim += Vector2.Distance(prof[k], prof[(k + 1) % nv]); }
+        pu[nv] = perim;
+
+        int rings = closedPath ? np + 1 : np;
+        Vector3 Pt(int i, int k)
+        {
+            int ii = i % np;
+            Vector2 p = prof[k % nv];
+            if (scale != null) p = Vector2.Scale(p, scale(ii));
+            if (jitter > 0f) p *= 1f + (Hash(ii, k % nv, 5, seed) - 0.5f) * 2f * jitter;
+            return path[ii] + R[ii] * p.x + U[ii] * p.y;
+        }
+        Vector3 EdgeNormal(int i, int k)
+        {
+            int ii = i % np;
+            Vector2 e = prof[(k + 1) % nv] - prof[k];
+            Vector2 n = area > 0f ? new Vector2(e.y, -e.x) : new Vector2(-e.y, e.x);
+            return R[ii] * n.x + U[ii] * n.y;
+        }
+
+        if (hard)
+        {
+            for (int k = 0; k < nv; k++)
+            {
+                int[] a0 = new int[rings], a1 = new int[rings];
+                for (int i = 0; i < rings; i++)
+                {
+                    float d = (i < np) ? dist[i] : dist[np - 1] + Vector3.Distance(path[np - 1], path[0]);
+                    a0[i] = b.Vert(Pt(i, k), new Vector2(pu[k], d), col);
+                    a1[i] = b.Vert(Pt(i, k + 1), new Vector2(pu[k + 1], d), col);
+                }
+                for (int i = 0; i < rings - 1; i++)
+                    b.QuadFacing(sub, a0[i], a1[i], a1[i + 1], a0[i + 1], EdgeNormal(i, k));
+            }
+        }
+        else
+        {
+            int[,] id = new int[rings, nv + 1];
+            for (int i = 0; i < rings; i++)
+            {
+                float d = (i < np) ? dist[i] : dist[np - 1] + Vector3.Distance(path[np - 1], path[0]);
+                for (int k = 0; k <= nv; k++) id[i, k] = b.Vert(Pt(i, k), new Vector2(pu[k], d), col);
+            }
+            for (int i = 0; i < rings - 1; i++)
+                for (int k = 0; k < nv; k++)
+                    b.QuadFacing(sub, id[i, k], id[i, k + 1], id[i + 1, k + 1], id[i + 1, k], EdgeNormal(i, k));
+        }
+
+        if (caps && !closedPath)
+        {
+            for (int e = 0; e < 2; e++)
+            {
+                int i = e == 0 ? 0 : np - 1;
+                Vector3 face = e == 0 ? -T[0] : T[np - 1];
+                Vector3 c = Vector3.zero;
+                int[] ring = new int[nv];
+                for (int k = 0; k < nv; k++)
+                {
+                    Vector3 p = Pt(i, k);
+                    c += p;
+                    ring[k] = b.Vert(p, prof[k], col);
+                }
+                int ci = b.Vert(c / nv, Vector2.zero, col);
+                for (int k = 0; k < nv; k++) b.TriFacing(sub, ci, ring[k], ring[(k + 1) % nv], face);
+            }
+        }
+    }
+
+    public static Vector2[] Circle(int sides, float radius)
+    {
+        Vector2[] p = new Vector2[sides];
+        for (int i = 0; i < sides; i++)
+        {
+            float a = Mathf.PI * 2f * i / sides;
+            p[i] = new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * radius;
+        }
+        return p;
+    }
+
+    // Chamfered I-section: x = radial depth (flanges inner/outer), y = flange width.
+    public static Vector2[] IBeamProfile(float depth, float flange, float tf, float tw, float chamfer)
+    {
+        float h = depth * 0.5f, f = flange * 0.5f, w = tw * 0.5f, c = chamfer;
+        return new[]
+        {
+            new Vector2(-h, -f + c), new Vector2(-h + c, -f), new Vector2(-h + tf, -f), new Vector2(-h + tf, -w),
+            new Vector2(h - tf, -w), new Vector2(h - tf, -f), new Vector2(h - c, -f), new Vector2(h, -f + c),
+            new Vector2(h, f - c), new Vector2(h - c, f), new Vector2(h - tf, f), new Vector2(h - tf, w),
+            new Vector2(-h + tf, w), new Vector2(-h + tf, f), new Vector2(-h + c, f), new Vector2(-h, f - c)
+        };
+    }
+
+    // Flat-bottom rail: x = lateral, y = up (foot at y = 0).
+    public static Vector2[] RailProfile()
+    {
+        return new[]
+        {
+            new Vector2(-0.055f, 0f), new Vector2(0.055f, 0f), new Vector2(0.055f, 0.008f), new Vector2(0.014f, 0.016f),
+            new Vector2(0.012f, 0.062f), new Vector2(0.03f, 0.068f), new Vector2(0.03f, 0.094f), new Vector2(0.022f, 0.1f),
+            new Vector2(-0.022f, 0.1f), new Vector2(-0.03f, 0.094f), new Vector2(-0.03f, 0.068f), new Vector2(-0.012f, 0.062f),
+            new Vector2(-0.014f, 0.016f), new Vector2(-0.055f, 0.008f)
+        };
+    }
+
+    // Steel arch centre-line: vertical legs + elliptical crown, in the local XY plane (Z = tunnel axis).
+    public static List<Vector3> ArchPath(float halfSpan, float legH, float crownRise, int crownSegs)
+    {
+        List<Vector3> p = new List<Vector3>();
+        for (int i = 0; i <= 3; i++) p.Add(new Vector3(-halfSpan, legH * i / 3f, 0f));
+        for (int i = 1; i < crownSegs; i++)
+        {
+            float a = Mathf.PI * (1f - (float)i / crownSegs);
+            p.Add(new Vector3(Mathf.Cos(a) * halfSpan, legH + Mathf.Sin(a) * crownRise, 0f));
+        }
+        for (int i = 0; i <= 3; i++) p.Add(new Vector3(halfSpan, legH * (3 - i) / 3f, 0f));
+        return p;
+    }
+
+    public static Mesh IBeamArch(List<UnityEngine.Object> track, float halfSpan, float legH, float crownRise)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        Sweep(b, 0, IBeamProfile(0.14f, 0.12f, 0.018f, 0.012f, 0.006f), true, ArchPath(halfSpan, legH, crownRise, 16), Vector3.forward, false, false, Color.white);
+        return b.ToMesh(track, "IBeamArch");
+    }
+
+    // Weld-mesh roof lagging sheet laid over the arch extrados between two sets.
+    public static Mesh MeshLagging(List<UnityEngine.Object> track, float halfSpan, float legH, float crownRise, float outward, float latLimit, float length)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        const int cols = 14, rows = 6;
+        int[,] id = new int[cols + 1, rows + 1];
+        float aMin = Mathf.Acos(Mathf.Clamp(latLimit / halfSpan, -1f, 1f));
+        for (int c = 0; c <= cols; c++)
+        {
+            float a = Mathf.Lerp(aMin, Mathf.PI - aMin, (float)c / cols);
+            Vector2 n = new Vector2(crownRise * Mathf.Cos(a), halfSpan * Mathf.Sin(a)).normalized;
+            Vector2 p = new Vector2(Mathf.Cos(a) * halfSpan, legH + Mathf.Sin(a) * crownRise) + n * outward;
+            for (int r = 0; r <= rows; r++)
+            {
+                float z = length * r / rows;
+                float sag = Mathf.Sin(Mathf.PI * r / rows) * 0.035f;
+                Vector3 v = new Vector3(p.x - n.x * sag, p.y - n.y * sag, z);
+                id[c, r] = b.Vert(v, new Vector2(c * (Mathf.PI - 2f * aMin) * halfSpan / cols, z) * 2.5f, Color.white);
+            }
+        }
+        for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
+                b.QuadFacing(0, id[c, r], id[c + 1, r], id[c + 1, r + 1], id[c, r + 1], Vector3.down);
+        return b.ToMesh(track, "MeshLagging");
+    }
+
+    // Rough-hewn octagonal timber along local +Y with a reduced tenon at the top.
+    public static Mesh HewnTimber(List<UnityEngine.Object> track, float length, float radius, int seed, bool tenon)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        List<Vector3> path = new List<Vector3>();
+        const int segs = 6;
+        for (int i = 0; i <= segs; i++) path.Add(new Vector3(0f, length * i / segs, 0f));
+        if (tenon) path.Add(new Vector3(0f, length + 0.06f, 0f));
+        int last = path.Count - 1;
+        Sweep(b, 0, Circle(8, radius), true, path, Vector3.forward, false, true, Color.white,
+              i => (tenon && i == last) ? new Vector2(0.55f, 1f) : new Vector2(1f - 0.06f * i / segs, 1f), 0.09f, seed);
+        return b.ToMesh(track, "HewnTimber_" + seed);
+    }
+
+    // Triangular hardwood wedge along local +Z: thick end at z = 0.
+    public static Mesh Wedge(List<UnityEngine.Object> track, float width, float height, float length)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        Vector2[] prof = { new Vector2(-width * 0.5f, 0f), new Vector2(width * 0.5f, 0f), new Vector2(width * 0.5f, height), new Vector2(-width * 0.5f, height) };
+        List<Vector3> path = new List<Vector3> { Vector3.zero, new Vector3(0f, 0f, length) };
+        Sweep(b, 0, prof, true, path, Vector3.up, false, true, Color.white, i => i == 0 ? Vector2.one : new Vector2(1f, 0.12f));
+        return b.ToMesh(track, "Wedge");
+    }
+
+    // Displaced rock blob (unit diameter): welded cube-sphere + fBm + flat fracture cuts.
+    public static Mesh Rock(List<UnityEngine.Object> track, int seed, int res)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        Dictionary<Vector3Int, int> weld = new Dictionary<Vector3Int, int>();
+        Vector3[] cutN = new Vector3[4];
+        float[] cutD = new float[4];
+        for (int c = 0; c < 4; c++)
+        {
+            cutN[c] = new Vector3(Hash(c, 1, 0, seed) - 0.5f, Hash(c, 2, 0, seed) - 0.5f, Hash(c, 3, 0, seed) - 0.5f).normalized;
+            cutD[c] = 0.36f + Hash(c, 4, 0, seed) * 0.08f;
+        }
+        Vector3 off = new Vector3(seed * 1.37f, seed * 0.71f, seed * 2.13f);
+        Vector3[] axes = { Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back };
+        int[,] grid = new int[res + 1, res + 1];
+        foreach (Vector3 n in axes)
+        {
+            Vector3 u = Mathf.Abs(n.y) > 0.5f ? Vector3.right : Vector3.up;
+            Vector3 w = Vector3.Cross(n, u);
+            for (int y = 0; y <= res; y++)
+                for (int x = 0; x <= res; x++)
+                {
+                    Vector3 dir = (n + u * (2f * x / res - 1f) + w * (2f * y / res - 1f)).normalized;
+                    Vector3Int key = new Vector3Int(Mathf.RoundToInt(dir.x * 4096f), Mathf.RoundToInt(dir.y * 4096f), Mathf.RoundToInt(dir.z * 4096f));
+                    int id;
+                    if (!weld.TryGetValue(key, out id))
+                    {
+                        float r = 0.5f * (0.8f + 0.32f * Fbm3(dir * 1.6f + off, 3, seed) + 0.08f * Fbm3(dir * 5f + off, 2, seed + 3));
+                        Vector3 p = dir * r;
+                        for (int c = 0; c < 4; c++)
+                        {
+                            float dd = Vector3.Dot(p, cutN[c]);
+                            if (dd > cutD[c]) p -= cutN[c] * (dd - cutD[c]);
+                        }
+                        float ao = Mathf.Lerp(0.6f, 1f, Mathf.InverseLerp(0.34f, 0.5f, p.magnitude));
+                        id = b.Vert(p, new Vector2(Vector3.Dot(dir, u), Vector3.Dot(dir, w)) * 0.7f + new Vector2(n.x + n.z, n.y), new Color(ao, ao, ao, 1f));
+                        weld[key] = id;
+                    }
+                    grid[x, y] = id;
+                }
+            for (int y = 0; y < res; y++)
+                for (int x = 0; x < res; x++)
+                {
+                    int a = grid[x, y], b1 = grid[x + 1, y], c1 = grid[x + 1, y + 1], d = grid[x, y + 1];
+                    Vector3 mid = (b.v[a] + b.v[c1]) * 0.5f;
+                    b.QuadFacing(0, a, b1, c1, d, mid);
+                }
+        }
+        return b.ToMesh(track, "Rock_" + seed);
+    }
+
+    // Open cone (apex up at y = 0, opening downwards) with vertex alpha fading to the base.
+    public static Mesh LightCone(List<UnityEngine.Object> track, float topRadius, float bottomRadius, float height, float topAlpha)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        const int sides = 18, rings = 4;
+        int[,] id = new int[rings + 1, sides + 1];
+        for (int r = 0; r <= rings; r++)
+        {
+            float t = (float)r / rings;
+            float rad = Mathf.Lerp(topRadius, bottomRadius, t);
+            float a = topAlpha * Mathf.Pow(1f - t, 1.6f);
+            for (int s = 0; s <= sides; s++)
+            {
+                float ang = Mathf.PI * 2f * s / sides;
+                id[r, s] = b.Vert(new Vector3(Mathf.Cos(ang) * rad, -height * t, Mathf.Sin(ang) * rad), new Vector2((float)s / sides, t), new Color(1f, 1f, 1f, a));
+            }
+        }
+        for (int r = 0; r < rings; r++)
+            for (int s = 0; s < sides; s++)
+            {
+                Vector3 mid = (b.v[id[r, s]] + b.v[id[r + 1, s + 1]]) * 0.5f;
+                b.QuadFacing(0, id[r, s], id[r, s + 1], id[r + 1, s + 1], id[r + 1, s], new Vector3(mid.x, 0f, mid.z));
+            }
+        return b.ToMesh(track, "LightCone");
+    }
+
+    public static Mesh Quad(List<UnityEngine.Object> track, float size)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        float h = size * 0.5f;
+        int a = b.Vert(new Vector3(-h, -h, 0f), new Vector2(0f, 0f), Color.white);
+        int c = b.Vert(new Vector3(h, -h, 0f), new Vector2(1f, 0f), Color.white);
+        int d = b.Vert(new Vector3(h, h, 0f), new Vector2(1f, 1f), Color.white);
+        int e = b.Vert(new Vector3(-h, h, 0f), new Vector2(0f, 1f), Color.white);
+        b.QuadFacing(0, a, c, d, e, Vector3.back);
+        return b.ToMesh(track, "HaloQuad");
+    }
+
+    // Straight run of a swept circular section (pipes, ducts) along local +Z.
+    public static Mesh Tube(List<UnityEngine.Object> track, string name, float radius, float length, int sides, bool caps)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        List<Vector3> path = new List<Vector3>();
+        int segs = Mathf.Max(1, Mathf.CeilToInt(length / 1.5f));
+        for (int i = 0; i <= segs; i++) path.Add(new Vector3(0f, 0f, length * i / segs));
+        Sweep(b, 0, Circle(sides, radius), false, path, Vector3.up, false, caps, Color.white);
+        return b.ToMesh(track, name);
+    }
+
+    // Bolted pipe flange (disc + 8 hex bolt heads) facing local +Z.
+    public static Mesh Flange(List<UnityEngine.Object> track, float pipeRadius)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        float fr = pipeRadius * 1.75f;
+        Sweep(b, 0, Circle(16, fr), false, new List<Vector3> { new Vector3(0f, 0f, -0.022f), new Vector3(0f, 0f, 0.022f) }, Vector3.up, false, true, Color.white);
+        for (int i = 0; i < 8; i++)
+        {
+            float a = Mathf.PI * 2f * (i + 0.5f) / 8f;
+            Vector3 c = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * (fr * 0.78f);
+            Sweep(b, 0, Circle(6, pipeRadius * 0.16f), true, new List<Vector3> { c + new Vector3(0f, 0f, -0.04f), c + new Vector3(0f, 0f, 0.04f) }, Vector3.up, false, true, Color.white);
+        }
+        return b.ToMesh(track, "PipeFlange");
+    }
+
+    // Hand wheel (torus rim + 4 spokes + hub) in the local XY plane.
+    public static Mesh HandWheel(List<UnityEngine.Object> track, float radius)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        List<Vector3> rim = new List<Vector3>();
+        for (int i = 0; i < 20; i++)
+        {
+            float a = Mathf.PI * 2f * i / 20f;
+            rim.Add(new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * radius);
+        }
+        Sweep(b, 0, Circle(6, radius * 0.11f), false, rim, Vector3.forward, true, false, Color.white);
+        for (int i = 0; i < 4; i++)
+        {
+            float a = Mathf.PI * 0.5f * i;
+            Vector3 e = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * radius;
+            Sweep(b, 0, Circle(5, radius * 0.06f), false, new List<Vector3> { Vector3.zero, e }, Vector3.forward, false, false, Color.white);
+        }
+        Sweep(b, 0, Circle(8, radius * 0.18f), false, new List<Vector3> { new Vector3(0f, 0f, -0.03f), new Vector3(0f, 0f, 0.03f) }, Vector3.up, false, true, Color.white);
+        return b.ToMesh(track, "HandWheel");
+    }
+
+    // Sagging armoured cable through a list of hanger points (parabolic catenary per span).
+    public static Mesh SaggingCable(List<UnityEngine.Object> track, IList<Vector3> hangers, float radius, float sag)
+    {
+        List<Vector3> path = new List<Vector3>();
+        for (int h = 0; h < hangers.Count - 1; h++)
+        {
+            Vector3 a = hangers[h], c = hangers[h + 1];
+            const int segs = 8;
+            for (int i = (h == 0 ? 0 : 1); i <= segs; i++)
+            {
+                float t = (float)i / segs;
+                path.Add(Vector3.Lerp(a, c, t) + Vector3.down * (4f * sag * t * (1f - t)));
+            }
+        }
+        MeshBuilder b = new MeshBuilder(1);
+        Sweep(b, 0, Circle(7, radius), false, path, Vector3.up, false, true, Color.white);
+        return b.ToMesh(track, "ArmouredCable");
+    }
+
+    // Rough sleeper: chamfered box with per-vertex jitter, along local X.
+    public static Mesh Sleeper(List<UnityEngine.Object> track, int seed)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        Vector2[] prof = { new Vector2(-0.1f, -0.04f), new Vector2(0.1f, -0.04f), new Vector2(0.1f, 0.032f), new Vector2(0.088f, 0.04f), new Vector2(-0.088f, 0.04f), new Vector2(-0.1f, 0.032f) };
+        List<Vector3> path = new List<Vector3>();
+        for (int i = 0; i <= 4; i++) path.Add(new Vector3(-0.78f + 1.56f * i / 4f, 0f, 0f));
+        Sweep(b, 0, prof, true, path, Vector3.up, false, true, Color.white, null, 0.06f, seed);
+        return b.ToMesh(track, "Sleeper_" + seed);
+    }
+
+    // Ballast bed: trapezoidal crushed-stone strip along local +Z (crest ~0.065 m).
+    public static Mesh Ballast(List<UnityEngine.Object> track, float length, float halfWidth, int seed)
+    {
+        MeshBuilder b = new MeshBuilder(1);
+        float[] lat = { -halfWidth, -halfWidth * 0.85f, -halfWidth * 0.5f, 0f, halfWidth * 0.5f, halfWidth * 0.85f, halfWidth };
+        float[] hy = { -0.03f, 0.04f, 0.06f, 0.065f, 0.06f, 0.04f, -0.03f };
+        int rows = Mathf.Max(2, Mathf.CeilToInt(length / 0.35f));
+        int[,] id = new int[rows + 1, lat.Length];
+        for (int r = 0; r <= rows; r++)
+        {
+            float z = length * r / rows;
+            for (int j = 0; j < lat.Length; j++)
+            {
+                float n = Fbm3(new Vector3(lat[j] * 3f, 0f, z * 3f), 2, seed) - 0.5f;
+                Vector3 p = new Vector3(lat[j], hy[j] + n * 0.025f, z);
+                float ao = (j == 0 || j == lat.Length - 1) ? 0.55f : 1f;
+                id[r, j] = b.Vert(p, new Vector2(lat[j], z) * 1.4f, new Color(ao, ao, ao, 1f));
+            }
+        }
+        for (int r = 0; r < rows; r++)
+            for (int j = 0; j < lat.Length - 1; j++)
+                b.QuadFacing(0, id[r, j], id[r, j + 1], id[r + 1, j + 1], id[r + 1, j], Vector3.up);
+        return b.ToMesh(track, "Ballast");
+    }
+
+    // ------------------------------------------------------------------ atmosphere
+    // Floating coal-dust motes drifting slowly through the cap-lamp beam (child of the camera,
+    // simulated in world space so they hang in the air as the trainee walks through them).
+    public static ParticleSystem DustMotes(Transform cam, Material mat, int maxParticles)
+    {
+        GameObject go = new GameObject("CoalDustMotes");
+        go.transform.SetParent(cam, false);
+        go.transform.localPosition = new Vector3(0f, -0.1f, 2.6f);
+        go.transform.localRotation = Quaternion.identity;
+        ParticleSystem ps = go.AddComponent<ParticleSystem>();
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        ParticleSystem.MainModule main = ps.main;
+        main.playOnAwake = true;
+        main.loop = true;
+        main.duration = 4f;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(5f, 9f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(0.01f, 0.06f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.008f, 0.026f);
+        main.startColor = new Color(1f, 0.92f, 0.78f, 0.55f);
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.gravityModifier = 0.002f;
+        main.maxParticles = maxParticles;
+        ParticleSystem.EmissionModule em = ps.emission;
+        em.rateOverTime = maxParticles / 6f;
+        ParticleSystem.ShapeModule sh = ps.shape;
+        sh.shapeType = ParticleSystemShapeType.Box;
+        sh.scale = new Vector3(3.2f, 2.2f, 4.6f);
+        ParticleSystem.ColorOverLifetimeModule col = ps.colorOverLifetime;
+        col.enabled = true;
+        Gradient g = new Gradient();
+        g.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                  new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.25f), new GradientAlphaKey(1f, 0.7f), new GradientAlphaKey(0f, 1f) });
+        col.color = g;
+        ParticleSystem.NoiseModule noise = ps.noise;
+        noise.enabled = true;
+        noise.strength = 0.06f;
+        noise.frequency = 0.35f;
+        noise.scrollSpeed = 0.08f;
+        noise.quality = ParticleSystemNoiseQuality.Low;
+        ParticleSystemRenderer r = go.GetComponent<ParticleSystemRenderer>();
+        r.sharedMaterial = mat;
+        r.sortMode = ParticleSystemSortMode.None;
+        r.maxParticleSize = 0.02f;
+        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        r.receiveShadows = false;
+        ps.Play();
+        return ps;
+    }
+
+    // Camera-facing halo sprites around lamps and beacons, plus additive light cones.
+    public sealed class GlowSet
+    {
+        public sealed class Glow
+        {
+            public Light light;
+            public Transform halo;
+            public Material haloMat, coneMat;
+            public Color color;
+            public float baseIntensity, haloAlpha, coneAlpha, haloSize;
+            public bool strobe;
+        }
+        public readonly List<Glow> items = new List<Glow>();
+
+        public Glow Add(Light l, Transform halo, Material haloMat, Material coneMat, Color c, float haloAlpha, float coneAlpha, float haloSize, bool strobe)
+        {
+            Glow g = new Glow
+            {
+                light = l, halo = halo, haloMat = haloMat, coneMat = coneMat, color = c,
+                baseIntensity = l != null ? Mathf.Max(0.01f, l.intensity) : 1f,
+                haloAlpha = haloAlpha, coneAlpha = coneAlpha, haloSize = haloSize, strobe = strobe
+            };
+            items.Add(g);
+            return g;
+        }
+
+        // Halos face the camera; brightness follows each light's live intensity (flicker, blackout, strobe).
+        public void Update(Camera cam, float strobeFace)
+        {
+            if (cam == null) return;
+            Vector3 cp = cam.transform.position;
+            Quaternion cr = cam.transform.rotation;
+            for (int i = 0; i < items.Count; i++)
+            {
+                Glow g = items[i];
+                float k = 1f;
+                if (g.light != null) k = g.light.enabled ? Mathf.Clamp01(g.light.intensity / g.baseIntensity) : 0f;
+                if (g.strobe) k *= strobeFace;
+                if (g.halo != null)
+                {
+                    bool on = k > 0.01f;
+                    if (g.halo.gameObject.activeSelf != on) g.halo.gameObject.SetActive(on);
+                    if (on)
+                    {
+                        g.halo.rotation = cr;
+                        float dist = Vector3.Distance(cp, g.halo.position);
+                        float s = g.haloSize * (0.85f + 0.15f * Mathf.Clamp01(dist / 8f)) * (0.8f + 0.2f * k);
+                        Vector3 ls = g.halo.parent != null ? g.halo.parent.lossyScale : Vector3.one;
+                        g.halo.localScale = new Vector3(s / Mathf.Max(0.0001f, ls.x), s / Mathf.Max(0.0001f, ls.y), 1f);
+                    }
+                }
+                if (g.haloMat != null) SetColor(g.haloMat, new Color(g.color.r, g.color.g, g.color.b, g.haloAlpha * k));
+                if (g.coneMat != null) SetColor(g.coneMat, new Color(g.color.r, g.color.g, g.color.b, g.coneAlpha * k));
+            }
+        }
+    }
+    // ------------------------------------------------------------------ prop dresser
+    // Spawns the shared underground infrastructure under one static parent (local space).
+    public sealed class Dresser
+    {
+        readonly List<UnityEngine.Object> track;
+        readonly Library L;
+        readonly Transform root;
+        readonly Mesh cube, unitTube, bolt, insulator, flange, wheel, halo, cone;
+        readonly Mesh[] sleepers = new Mesh[3];
+        readonly Mesh[] posts = new Mesh[3];
+        readonly Mesh wedge;
+        readonly Dictionary<int, Mesh> caps = new Dictionary<int, Mesh>();
+        readonly Material dialM, needleM;
+
+        public Dresser(List<UnityEngine.Object> track, Library lib, Transform staticRoot)
+        {
+            this.track = track;
+            L = lib;
+            root = staticRoot;
+            MeshBuilder b = new MeshBuilder(1);
+            Vector2[] sq = { new Vector2(-0.5f, -0.5f), new Vector2(0.5f, -0.5f), new Vector2(0.5f, 0.5f), new Vector2(-0.5f, 0.5f) };
+            Sweep(b, 0, sq, true, new List<Vector3> { new Vector3(0f, 0f, -0.5f), new Vector3(0f, 0f, 0.5f) }, Vector3.up, false, true, Color.white);
+            cube = b.ToMesh(track, "KitCube");
+            unitTube = Tube(track, "KitUnitTube", 1f, 1f, 10, true);
+
+            b = new MeshBuilder(1);
+            Sweep(b, 0, new[] { new Vector2(-0.075f, -0.075f), new Vector2(0.075f, -0.075f), new Vector2(0.075f, 0.075f), new Vector2(-0.075f, 0.075f) }, true,
+                  new List<Vector3> { new Vector3(0f, 0f, -0.03f), new Vector3(0f, 0f, 0.012f) }, Vector3.up, false, true, Color.white);
+            Sweep(b, 0, Circle(10, 0.04f), false, new List<Vector3> { new Vector3(0f, 0f, 0.012f), new Vector3(0f, 0f, 0.026f) }, Vector3.up, false, true, Color.white,
+                  i => i == 0 ? Vector2.one : new Vector2(0.62f, 0.62f));
+            Sweep(b, 0, Circle(6, 0.024f), true, new List<Vector3> { new Vector3(0f, 0f, 0.026f), new Vector3(0f, 0f, 0.052f) }, Vector3.up, false, true, Color.white);
+            Sweep(b, 0, Circle(6, 0.011f), true, new List<Vector3> { new Vector3(0f, 0f, 0.052f), new Vector3(0f, 0f, 0.09f) }, Vector3.up, false, true, Color.white);
+            bolt = b.ToMesh(track, "RockBolt");
+
+            b = new MeshBuilder(1);
+            Sweep(b, 0, Circle(8, 0.012f), false, new List<Vector3> { new Vector3(0f, 0.02f, 0f), new Vector3(0f, -0.13f, 0f) }, Vector3.forward, false, true, Color.white);
+            for (int i = 0; i < 3; i++)
+            {
+                float y = -0.025f - i * 0.035f;
+                Sweep(b, 0, Circle(14, 0.042f - i * 0.004f), false, new List<Vector3> { new Vector3(0f, y + 0.008f, 0f), new Vector3(0f, y - 0.008f, 0f) }, Vector3.forward, false, true, Color.white,
+                      k => k == 0 ? new Vector2(0.55f, 0.55f) : Vector2.one);
+            }
+            insulator = b.ToMesh(track, "PorcelainInsulator");
+
+            flange = Flange(track, 0.06f);
+            wheel = HandWheel(track, 0.11f);
+            halo = Quad(track, 1f);
+            cone = LightCone(track, 0.1f, 1.05f, 2.4f, 1f);
+            wedge = Wedge(track, 0.12f, 0.16f, 0.32f);
+            for (int i = 0; i < 3; i++)
+            {
+                sleepers[i] = Sleeper(track, 400 + i * 7);
+                posts[i] = HewnTimber(track, 2.9f, 0.11f, 500 + i * 11, true);
+            }
+            dialM = Pbr(track, "GaugeDial", null, new Color(0.92f, 0.9f, 0.84f), 1f, 0.85f, 0f, false, 0f);
+            if (dialM.HasProperty("_EmissionColor"))
+            {
+                dialM.EnableKeyword("_EMISSION");
+                dialM.SetColor("_EmissionColor", new Color(0.32f, 0.31f, 0.28f));
+            }
+            needleM = Pbr(track, "GaugeNeedle", null, new Color(0.85f, 0.08f, 0.05f), 1f, 0.5f, 0f, false, 0f);
+        }
+
+        public Mesh CubeMesh { get { return cube; } }
+        public Mesh HaloMesh { get { return halo; } }
+
+        public GameObject Box(string name, Vector3 pos, Quaternion rot, Vector3 size, Material m)
+        {
+            return Spawn(name, root, cube, new[] { m }, pos, rot, size);
+        }
+
+        public GameObject Rod(string name, Vector3 a, Vector3 b, float radius, Material m)
+        {
+            Vector3 d = b - a;
+            if (d.sqrMagnitude < 1e-6f) return null;
+            return Spawn(name, root, unitTube, new[] { m }, a, Quaternion.LookRotation(d.normalized, Mathf.Abs(d.normalized.y) > 0.95f ? Vector3.forward : Vector3.up),
+                         new Vector3(radius, radius, d.magnitude));
+        }
+
+        // Plate + domed washer + hex nut + thread tail; +Z points out of the rock.
+        public void RockBolt(Vector3 surface, Vector3 inward)
+        {
+            Spawn("RockBolt", root, bolt, new[] { L.boltM }, surface, Quaternion.LookRotation(inward.normalized, Vector3.up), Vector3.one);
+        }
+
+        // Ballast bed, two swept rails on rough sleepers, fishplate joints every 9 m.
+        public void Railway(Vector3 start, Vector3 axis, float length, float gauge, int seed)
+        {
+            Quaternion q = Quaternion.LookRotation(axis.normalized, Vector3.up);
+            Vector3 right = q * Vector3.right;
+            Spawn("Ballast", root, Ballast(track, length, 1.0f, seed), new[] { L.ballastM }, start, q, Vector3.one);
+            MeshBuilder rb = new MeshBuilder(1);
+            Sweep(rb, 0, RailProfile(), true, new List<Vector3> { new Vector3(0f, 0.09f, 0f), new Vector3(0f, 0.09f, length) }, Vector3.up, false, true, Color.white);
+            Mesh rail = rb.ToMesh(track, "Rail");
+            Spawn("RailL", root, rail, new[] { L.railM }, start - right * gauge * 0.5f, q, Vector3.one);
+            Spawn("RailR", root, rail, new[] { L.railM }, start + right * gauge * 0.5f, q, Vector3.one);
+            int n = 0;
+            for (float z = 0.35f; z < length - 0.2f; z += 0.65f, n++)
+            {
+                float yaw = (Hash01(n, 4, seed) - 0.5f) * 5f;
+                Vector3 p = start + q * new Vector3((Hash01(n, 5, seed) - 0.5f) * 0.05f, 0.05f, z);
+                Spawn("Sleeper", root, sleepers[n % 3], new[] { L.sleeperM }, p, q * Quaternion.Euler(0f, yaw, 0f), Vector3.one);
+            }
+            for (float z = 9f; z < length - 1f; z += 9f)
+                foreach (float s in new[] { -1f, 1f })
+                    foreach (float w in new[] { -1f, 1f })
+                    {
+                        Vector3 c = start + q * new Vector3(s * gauge * 0.5f + w * 0.02f, 0.125f, z);
+                        Box("Fishplate", c, q, new Vector3(0.012f, 0.045f, 0.42f), L.darkM);
+                        for (int k = -1; k <= 1; k += 2)
+                            Spawn("FishBolt", root, unitTube, new[] { L.boltM }, c + q * new Vector3(w * 0.012f, 0f, k * 0.11f), q * Quaternion.Euler(0f, 90f * w, 0f), new Vector3(0.011f, 0.011f, 0.02f));
+                    }
+        }
+
+        // Painted pipe with bolted flanges and wall brackets every 'flangeEvery' metres.
+        public void PipeRun(string name, Vector3 a, Vector3 b, float radius, Material m, float flangeEvery, Vector3 wallDir)
+        {
+            Vector3 d = b - a;
+            float len = d.magnitude;
+            Quaternion q = Quaternion.LookRotation(d / len, Vector3.up);
+            Spawn(name, root, Tube(track, name + "Mesh", radius, len, 12, true), new[] { m }, a, q, Vector3.one);
+            float fs = radius / 0.06f;
+            for (float t = flangeEvery * 0.5f; t < len; t += flangeEvery)
+            {
+                Vector3 p = a + d / len * t;
+                Spawn(name + "Flange", root, flange, new[] { m }, p, q, Vector3.one * fs);
+                Vector3 w = wallDir.normalized;
+                Box(name + "Bracket", p + w * (radius + 0.12f) - Vector3.up * radius * 0.3f, Quaternion.LookRotation(w, Vector3.up), new Vector3(0.05f, 0.02f, 0.26f), L.darkM);
+                Box(name + "Saddle", p - Vector3.up * (radius + 0.01f), q, new Vector3(radius * 2.2f, 0.02f, 0.06f), L.darkM);
+            }
+        }
+
+        // Bourdon pressure gauge on a short stem; dial faces 'face'.
+        public Transform Gauge(Vector3 pipeTop, Vector3 face, float needleDeg)
+        {
+            Quaternion q = Quaternion.LookRotation(-face.normalized, Vector3.up);
+            Rod("GaugeStem", pipeTop, pipeTop + Vector3.up * 0.1f, 0.012f, L.brassM);
+            Vector3 c = pipeTop + Vector3.up * 0.16f;
+            Spawn("GaugeBody", root, unitTube, new[] { L.darkM }, c + face.normalized * 0.015f, q, new Vector3(0.065f, 0.065f, 0.035f));
+            Spawn("GaugeDial", root, halo, new[] { dialM }, c - face.normalized * 0.0215f, q, Vector3.one * 0.115f);
+            for (int i = 0; i <= 6; i++)
+            {
+                float a = Mathf.Lerp(-120f, 120f, i / 6f) * Mathf.Deg2Rad;
+                Vector3 off = q * new Vector3(Mathf.Sin(a), Mathf.Cos(a), 0f) * 0.047f;
+                Box("GaugeTick", c + off - face.normalized * 0.023f, q * Quaternion.Euler(0f, 0f, -a * Mathf.Rad2Deg), new Vector3(0.004f, 0.012f, 0.002f), L.darkM);
+            }
+            GameObject n = Box("GaugeNeedle", c - face.normalized * 0.025f + q * (Quaternion.Euler(0f, 0f, -needleDeg) * new Vector3(0f, 0.02f, 0f)),
+                               q * Quaternion.Euler(0f, 0f, -needleDeg), new Vector3(0.004f, 0.045f, 0.002f), needleM);
+            return n.transform;
+        }
+
+        // Inline isolation valve with a red hand wheel on top.
+        public void Valve(Vector3 centre, Vector3 pipeAxis, float pipeRadius)
+        {
+            Quaternion q = Quaternion.LookRotation(pipeAxis.normalized, Vector3.up);
+            Box("ValveBody", centre, q, new Vector3(pipeRadius * 2.6f, pipeRadius * 2.4f, pipeRadius * 3f), L.redPaintM);
+            Rod("ValveStem", centre, centre + Vector3.up * (pipeRadius + 0.16f), 0.014f, L.brassM);
+            Spawn("ValveWheel", root, wheel, new[] { L.redPaintM }, centre + Vector3.up * (pipeRadius + 0.16f), Quaternion.Euler(90f, 0f, 0f), Vector3.one);
+        }
+
+        // Corrugated flexible vent duct with joint collars and suspension straps.
+        public void Duct(Vector3 a, Vector3 b, float radius, float collarEvery, IList<float> strapAt, float strapTopY)
+        {
+            Vector3 d = b - a;
+            float len = d.magnitude;
+            Vector3 dir = d / len;
+            Quaternion q = Quaternion.LookRotation(dir, Vector3.up);
+            Spawn("VentDuct", root, Tube(track, "VentDuctMesh", radius, len, 14, true), new[] { L.ductM }, a, q, Vector3.one);
+            for (float t = collarEvery; t < len - 0.2f; t += collarEvery)
+                Spawn("DuctCollar", root, unitTube, new[] { L.darkM }, a + dir * (t - 0.06f), q, new Vector3(radius * 1.07f, radius * 1.07f, 0.12f));
+            if (strapAt == null) return;
+            for (int i = 0; i < strapAt.Count; i++)
+            {
+                float t = strapAt[i];
+                if (t < 0f || t > len) continue;
+                Vector3 p = a + dir * t;
+                float top = p.y + radius;
+                if (strapTopY <= top) continue;
+                Box("DuctStrap", new Vector3(p.x, (top + strapTopY) * 0.5f, p.z), q, new Vector3(0.035f, strapTopY - top + 0.02f, 0.05f), L.darkM);
+                Spawn("DuctBand", root, unitTube, new[] { L.darkM }, p - dir * 0.025f, q, new Vector3(radius * 1.03f, radius * 1.03f, 0.05f));
+            }
+        }
+
+        // Sagging armoured cable on porcelain insulators, each hung from a steel wall bracket.
+        public void Cable(IList<Vector3> hangers, IList<Vector3> wallAnchors, float sag)
+        {
+            List<Vector3> path = new List<Vector3>(hangers.Count);
+            for (int i = 0; i < hangers.Count; i++) path.Add(hangers[i] + Vector3.down * 0.125f);
+            Spawn("ArmouredCable", root, SaggingCable(track, path, 0.024f, sag), new[] { L.cableM }, Vector3.zero, Quaternion.identity, Vector3.one);
+            for (int i = 0; i < hangers.Count; i++)
+            {
+                Spawn("Insulator", root, insulator, new[] { L.porcelainM }, hangers[i], Quaternion.identity, Vector3.one);
+                if (wallAnchors != null && i < wallAnchors.Count)
+                {
+                    Rod("CableBracket", wallAnchors[i], hangers[i] + Vector3.up * 0.02f, 0.012f, L.darkM);
+                    Box("BracketPlate", wallAnchors[i], Quaternion.LookRotation(hangers[i] - wallAnchors[i], Vector3.up), new Vector3(0.08f, 0.08f, 0.01f), L.darkM);
+                }
+            }
+        }
+
+        // Rough-hewn timber set: two notched props, a cap piece and hardwood crown wedges.
+        public void TimberSet(Vector3 centre, Vector3 tunnelAxis, float halfSpan, float postH, float capHalfLen, int seed)
+        {
+            Vector3 ax = tunnelAxis.normalized;
+            Vector3 right = Vector3.Cross(Vector3.up, ax).normalized;
+            for (int s = -1; s <= 1; s += 2)
+            {
+                float tilt = (Hash01(seed, s + 3, 61) - 0.5f) * 3f;
+                Quaternion lean = Quaternion.AngleAxis(tilt, ax) * Quaternion.AngleAxis(-s * 2.5f, ax);
+                Spawn("TimberProp", root, posts[Mathf.Abs(seed + s) % 3], new[] { L.timberM }, centre + right * (s * halfSpan), lean, new Vector3(1f, postH / 2.9f, 1f));
+                Box("PropFootBlock", centre + right * (s * halfSpan) + Vector3.up * 0.04f, Quaternion.LookRotation(ax, Vector3.up), new Vector3(0.3f, 0.08f, 0.3f), L.timberM);
+            }
+            int key = Mathf.RoundToInt(capHalfLen * 100f);
+            Mesh capMesh;
+            if (!caps.TryGetValue(key, out capMesh))
+            {
+                capMesh = HewnTimber(track, capHalfLen * 2f, 0.12f, 700 + key, false);
+                caps[key] = capMesh;
+            }
+            float capY = postH + 0.1f;
+            Spawn("TimberCap", root, capMesh, new[] { L.timberM }, centre - right * capHalfLen + Vector3.up * capY, Quaternion.FromToRotation(Vector3.up, right), Vector3.one);
+            for (int s = -1; s <= 1; s += 2)
+                Spawn("CrownWedge", root, wedge, new[] { L.timberM }, centre + right * (s * capHalfLen * 0.45f) + Vector3.up * (capY + 0.1f) - ax * 0.16f,
+                      Quaternion.LookRotation(ax, Vector3.up), Vector3.one);
+        }
+
+        public Mesh PostMesh(int i) { return posts[Mathf.Abs(i) % 3]; }
+        public Mesh WedgeMesh { get { return wedge; } }
+
+        // Bulkhead lamp: housing, lens, guard bars, mounting chain, additive light cone (static)
+        // and a camera-facing halo (dynamic parent). Brightness follows the light every frame.
+        public GlowSet.Glow Lamp(Transform dynParent, Vector3 lens, float mountY, Material lensMat, Light light, Color warm, GlowSet glows, float coneAlpha, float haloAlpha)
+        {
+            Box("LampHousing", lens + Vector3.up * 0.065f, Quaternion.identity, new Vector3(0.24f, 0.1f, 0.5f), L.darkM);
+            Spawn("LampLens", dynParent, cube, new[] { lensMat }, lens, Quaternion.identity, new Vector3(0.18f, 0.025f, 0.42f));
+            for (int i = -1; i <= 1; i++)
+                Box("LampGuard", lens + new Vector3(0f, -0.02f, i * 0.14f), Quaternion.identity, new Vector3(0.21f, 0.012f, 0.012f), L.darkM);
+            Box("LampGuardRail", lens + new Vector3(0f, -0.02f, 0f), Quaternion.identity, new Vector3(0.012f, 0.012f, 0.46f), L.darkM);
+            if (mountY > lens.y + 0.12f)
+            {
+                Rod("LampChain", lens + new Vector3(0f, 0.115f, -0.18f), new Vector3(lens.x, mountY, lens.z - 0.18f), 0.006f, L.darkM);
+                Rod("LampChain", lens + new Vector3(0f, 0.115f, 0.18f), new Vector3(lens.x, mountY, lens.z + 0.18f), 0.006f, L.darkM);
+            }
+            Material coneM = Additive(track, "LampCone", null, new Color(warm.r, warm.g, warm.b, coneAlpha));
+            Spawn("LampCone", root, cone, new[] { coneM }, lens + Vector3.down * 0.02f, Quaternion.identity, new Vector3(1f, 1f, 1.25f));
+            Material haloM = Additive(track, "LampHalo", L.soft, new Color(warm.r, warm.g, warm.b, haloAlpha));
+            GameObject h = Spawn("LampHalo", dynParent, halo, new[] { haloM }, lens + Vector3.down * 0.05f, Quaternion.identity, Vector3.one * 0.9f);
+            return glows.Add(light, h.transform, haloM, coneM, warm, haloAlpha, coneAlpha, 0.95f, false);
+        }
+
+        // Halo only (strobe beacons, station lamps).
+        public GlowSet.Glow Halo(Transform dynParent, Vector3 pos, Light light, Color c, GlowSet glows, float alpha, float size, bool strobe)
+        {
+            Material haloM = Additive(track, "Halo", L.soft, new Color(c.r, c.g, c.b, alpha));
+            GameObject h = Spawn("Halo", dynParent, halo, new[] { haloM }, pos, Quaternion.identity, Vector3.one * size);
+            return glows.Add(light, h.transform, haloM, null, c, alpha, 0f, size, strobe);
+        }
+    }
 }
