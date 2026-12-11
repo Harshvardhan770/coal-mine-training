@@ -55,7 +55,8 @@ CoalMineVR/
 ├── Assembly-CSharp-Editor.csproj           # Generated C# editor project file
 ├── CoalMineVR.slnx                         # Visual Studio solution file
 ├── README.md                               # Initial project README documentation
-├── context.md                              # Complete technical context and architecture (This file)
+├── scenario2.md                            # Complete technical reference for Scenario 2 (BlastingMode)
+├── Updated_context.md                      # Complete technical context and architecture (This file)
 │
 ├── Assets/                                 # Unity project assets and source code
 │   ├── ARImages/                           # Reference targets for AR Image Tracking
@@ -119,6 +120,7 @@ CoalMineVR/
     ├── .env                                # Backend environment configuration
     ├── .env.example                        # Example environment template
     ├── .gitignore                          # Node & frontend build ignore rules
+    ├── context.md                          # Self-contained TrainerDashboard technical context
     ├── package.json                        # Backend npm dependencies (Express, Mongoose, CORS)
     ├── package-lock.json                   # Backend lockfile
     ├── server.js                           # Express REST API server & MongoDB connection
@@ -141,16 +143,19 @@ CoalMineVR/
 
 ## 4. In-Depth Component Architecture
 
-### 4.1. Main Menu: Mine Dispatch Console (`MainMenuController.cs`)
-- **Visual Design**: Procedural industrial aesthetic without requiring static image textures. Employs brushed-metal plates, simulated hairline machined edges, structural rivet heads, blueprint monitoring grid, and high-contrast safety yellow (`#FCC721`) accents.
+### 4.1. Main Menu: CoalMineVR Dispatch Console (`MainMenuController.cs`, v6)
+- **Visual Design ("Obsidian Glass & Precision Telemetry")**: Replaced the earlier riveted brushed-metal and hazard-stripe look with an obsidian gradient backdrop (`#06090E` $\rightarrow$ `#0B111A`), drifting radar contour lines, two parallax floating dust-mote layers on a dedicated sub-canvas, and frosted-glass cards (`#0E1520` @ ~80%) with 1.5 px white rim, top-edge specular gradient, and procedural SDF drop-shadow backplates. Accent palette uses amber (`#F59E0B` $\rightarrow$ `#FBBF24`) for AR, cyan (`#0EA5E9` $\rightarrow$ `#38BDF8`) for VR, and emerald (`#10B981`) for live status.
 - **Orientation & Layout**: Forced portrait mode adapted dynamically to `Screen.safeArea` to gracefully handle hardware notches, camera cutouts, and OS navigation gestures.
-- **Dispatch Console Identity**: Displays operational state (`SYSTEM STATUS: ONLINE`, `OPR: EMP-1042`), station name (`SURFACE CONTROL ROOM`), and a real-time system clock.
-- **Module Navigation**:
+- **Telemetry Pill Bar & Configuration**:
+  - **Editable Trainee ID Pill**: Reads/writes `PlayerPrefs "CMVR_TraineeId"` (default `EMP-1042`, sanitized to `A-Z 0-9 - _ .`, max 16 chars) and commits before any scene load.
+  - **Live Status Pill**: Displays `<status> - ATLAS SYNC` with a pulsing emerald LED and live `HH:mm` clock.
+  - **Server Config Modal (`SERVER`)**: Edits `PlayerPrefs "CMVR_BackendUrl"` (default `http://127.0.0.1:3000`), supports `SAVE / RESET DEFAULT / CLOSE`, and pushes updates to `BackendSync` via reflection.
+- **Module Navigation & Dialogs**:
   - **AR Equipment Inspection**: Launches `ARMode` for PPE identification and safety quizzes.
-  - **VR Disaster Drills Modal**: Allows trainers/trainees to select between:
-    - *Scenario 01: Roof Fall & Toxic Gas*: Prompts a deployment dialog allowing choice between **Standard Virtual Movement** (on-screen virtual joystick + drag/gyro look) or **AR Marker Tracking** (`MineAnchorMarker.png` anchored walk).
+  - **VR Disaster Drills Modal**: Per-dialog `ModalState` coroutines allow selecting between:
+    - *Scenario 01: Roof Fall & Toxic Gas*: Prompts a deployment dialog allowing choice between **Standard Virtual Movement** (on-screen virtual joystick + drag/gyro look) or **AR Marker Tracking** (`MineAnchorMarker.png` anchored walk via `CMVR_UseMarker`).
     - *Scenario 02: Controlled Blasting*: Launches `BlastingMode` for pyrotechnic safety protocols.
-- **System Hardening**: Double-tap Android back key prevention against accidental app termination; animated toast notifications; automated `EventSystem` injection.
+- **System Hardening**: Double-tap Android back key prevention against accidental app termination; animated toast notifications; `0.96x` press spring on CTAs; automated `EventSystem` injection; runtime asset cleanup in `OnDestroy()`.
 
 ---
 
@@ -172,13 +177,14 @@ CoalMineVR/
 
 ---
 
-### 4.3. VR Scenario 01: Roof Fall & Toxic Gas (`MineSimulationManager.cs` & `SmokeMazeController.cs`)
-- **Zero-Asset Procedural World Generation**: Generates 3D tunnel drifts, cross-cuts, wooden timber sets, steel roof bolts, iron haulage rails, ventilation gates, and particulate dust entirely through C# math and procedural meshes at runtime.
+### 4.3. VR Scenario 01: Roof Fall & Toxic Gas (`MineSimulationManager.cs` v6 & `SmokeMazeController.cs` v3)
+- **Hyper-Real Procedural Cave Architecture (`CmvrCaveKit.Tunnel`, v6)**: Replaced box walls and floating rock lumps with continuous vertex-displaced cave shells featuring multi-octave 3D noise, coal-seam strata ledges, rubble-filled rib/floor corners, a wet drainage channel (`smoothness 0.78`), an arched fractured shale roof, and baked vertex ambient occlusion. Every rock, coal, timber, steel, gravel, ballast, duct, and pipe material uses procedural normal maps (`_BumpMap`) and metallic/smoothness maps (`_MetallicGlossMap`).
+- **Detailed Mine Props & Atmosphere**: Chamfered steel I-beam arches with fish-plate splices and crown wedges, weld-mesh roof lagging, rock bolts, notched timber sets, swept rails on crushed-stone ballast, corrugated vent duct, flanged air/water mains with gauges/valves, sagging armoured cable on porcelain insulators, reflective `10 m / 20 m / 30 m / 40 m` distance boards, 2700 K tungsten bulkhead lamps with additive cones/halos, and a 5500 K helmet-mounted LED cap lamp that lags/sways (`Quaternion.Slerp`).
 - **Multi-Method Movement Engine**:
   - Virtual floating joystick (left half of screen) for forward, backward, and strafe motion.
   - Drag-to-look (right half of screen) coupled with real-time phone gyroscope / IMU tracking.
   - Desktop developer controls: WASD/arrows movement, mouse look, and developer debug teleport GUI.
-  - Physical room-scale walking via AR marker tracking (`PlayerPrefs: CMVR_UseMarker`).
+  - Physical room-scale walking via AR marker tracking (`PlayerPrefs: CMVR_UseMarker`, `MineAnchorMarker.png` / `MineAnchorMarkerLibrary.asset`).
 - **5-Phase Emergency Evacuation Sequence**:
   1. **Phase 1: Shift Walk-In & Strata Sounding**:
      - Trainee walks down haulage drift to an inspection barrier.
@@ -190,36 +196,40 @@ CoalMineVR/
   3. **Phase 3: Toxic Gas Leak & Hypoxia Sprint**:
      - Ruptured strata releases lethal concentrations of methane ($CH_4$) and carbon monoxide ($CO$).
      - Main electrical circuit breaker trips, causing a lighting blackout; emergency klaxon sounds.
-     - **Check 3**: Trainee must sprint to the refuge bay and don the self-contained self-rescuer before the $25\text{ s}$ hypoxia oxygen countdown elapses.
-  4. **Phase 4: Zero-Visibility Smoke Maze (`SmokeMazeController.cs`)**:
-     - Dense coal dust surge blinds the trainee.
-     - Trainee must navigate by aligning with retro-reflective world-space green escape chevrons while monitoring an emergency air reserve gauge ($45\text{ s}$).
+     - **Check 3**: Trainee must sprint to the refuge bay and don the self-contained self-rescuer (`WEAR MASK` with breathing critical-action pulse) before the $25\text{ s}$ hypoxia oxygen countdown elapses. Only after `WEAR MASK` is donned does the blackout smoke maze begin.
+  4. **Phase 4: Cinematic Zero-Visibility Smoke Maze (`SmokeMazeController.cs`, v3)**:
+     - **Volumetric Multi-Layer Coal Dust**: Four oversized procedural noise layers (far, domain-warped swirl, mid, near) with independent UV drift, rotation, and breathing, illuminated by a warm cap-lamp hotspot and soft amber/crimson emergency strobes.
+     - **Heartbeat Vignette & Audio**: A lub-dub envelope scaling from $\sim 60\text{ bpm}$ (full air) to $\sim 140\text{ bpm}$ (empty) drives vignette squeeze, synthesized heart thumps, and the HUD `HR` readout.
+     - **Retro-Reflective Escape Boards**: 3D bevelled escape boards with amber reflective frames, three green chevrons (rendered unlit with depth-test off so they pierce the dust), and world-space distance readouts (`3.5 m`) paired with a $45\text{ s}$ air reserve gauge and Obsidian-glass HUD.
      - **Check 4**: At the T-junction cross-cut, trainee must determine the correct airway (fresh intake airway leading to shaft vs. toxic return airway).
   5. **Phase 5: Shaft Evacuation & DGMS Debrief**:
      - Trainee reaches the hoisting cage landing, rings the emergency shaft bell, and ascends to surface.
-     - Evaluates 4 competency points ($25\text{ pts}$ each $\rightarrow 100\text{ pts}$ total), renders a DGMS safety certificate, and syncs results to the dashboard backend.
+     - Evaluates 4 competency points ($25\text{ pts}$ each $\rightarrow 100\text{ pts}$ total), renders a DGMS Competency Assessment Certificate (with `PASS/FAIL` stamp, `[PASS]/[FAIL]` badges, and sync status pill), and syncs results to the dashboard backend (`CMVR_TraineeId` tagged).
 
 ---
 
-### 4.4. VR Scenario 02: Controlled Blasting (`BlastingSimulationManager.cs`)
-- **Procedural Blasting Face Environment**: Dynamically generates blast face, shot holes, firing cables, galvanometer test bench, sentry roadblocks, and electronic exploder unit.
+### 4.4. VR Scenario 02: Controlled Blasting (`BlastingSimulationManager.cs`, v2)
+- **Procedural Blasting Face Environment**: Dynamically generates blast face, $3\times 3$ shot holes, firing cables, galvanometer test bench, 3 perimeter sentry posts, warning siren, firing shelter, and electronic exploder unit. (See [`scenario2.md`](file:///C:/Users/Bramha/CoalMineVR/scenario2.md) for the full technical reference.)
 - **Structured 5-Stage Protocol**:
-  1. **Circuit Continuity Test**: Trainee inspects the circuit resistance using an animated galvanometer needle ($4.2\,\Omega$ reading). Trainee must identify acceptable tolerance ($2\text{--}8\,\Omega$) and answer fault contingency questions.
+  1. **Circuit Continuity Test**: Trainee inspects the circuit resistance using an animated galvanometer needle that sweeps and jitters ($\pm 0.15\,\Omega$) before settling on $4.2\,\Omega$. Trainee must identify acceptable DGMS tolerance ($2\text{--}8\,\Omega$) and answer fault contingency questions.
   2. **Danger Sentry & Siren Clearance**: Trainee must clear 3 perimeter sentry posts stationed at roadway entries and sound the $300\text{ m}$ audible warning siren.
-  3. **Pre-Firing Safety & Key Detonation**: Trainee inserts the exploder security key, confirms all pre-firing clearance checks, and turns the handle to initiate detonation.
+  3. **Pre-Firing Safety & Key Detonation**: Trainee inserts the exploder security key, confirms all pre-firing clearance checks, and turns the handle to initiate a `3-2-1` countdown and detonation.
   4. **Misfire Protocol Lockdown**:
-     - Simulates an incomplete detonation (misfire).
+     - Simulates an incomplete detonation (misfire on charge `#3`).
      - Trainee must immediately disconnect and short-circuit the lead-in wires.
      - Enforces an accelerated mandatory cooling waiting period ($20\text{ s}$).
-     - Trainee approaches face for inspection and answers DGMS misfire investigation protocols.
-  5. **Competency Debriefing**: Calculates final score across an 8-item procedural ledger, issues PASS/FAIL status ($75\%$ threshold), and saves data locally and remotely.
+     - Trainee approaches the face for inspection and answers DGMS misfire investigation protocols.
+  5. **Competency Debriefing**: Calculates final score across an 8-item procedural ledger (`B1`–`B8`), issues `PASS/FAIL` status ($75\%$ threshold), plays Android `VibrationEffect` waveform haptics, writes `PlayerPrefs` (`CMVR_LastScenario = "S02_BLASTING"`), and syncs via reflection to `BackendSync`.
 
 ---
 
 ### 4.5. Telemetry & Data Layer (`BackendSync.cs`)
-- **Offline-First Resilience**: Designed specifically for low-connectivity underground or industrial field environments.
-- **Local Persistence**: Whenever a session is finished, the session payload is appended as JSON Lines to `Application.persistentDataPath + "/offline_scores.json"`.
-- **Remote Dispatch**: Asynchronously dispatches HTTP `POST` requests to the central Express server. If offline, the request fails gracefully without blocking the user or crashing the game.
+- **Offline-First Persistent Queue**: Designed specifically for low-connectivity underground or industrial field environments.
+- **Local Persistence & Auto-Flush**:
+  - Reads `CMVR_TraineeId` (fallback `"EMP-1042"`) and `CMVR_BackendUrl` (fallback `"http://localhost:3000/api/sessions"`) from `PlayerPrefs`.
+  - Appends every session as JSON Lines to both an audit log (`offline_scores.json`) and a pending sync queue (`offline_queue.jsonl`) in `Application.persistentDataPath`.
+  - Automatically flushes `offline_queue.jsonl` via `UnityWebRequest` `POST` (8 s timeout) on `Awake()`, after every session, and on demand via `TriggerManualSync()` from the Main Menu Server Config modal.
+  - Supports `SaveAndSyncScore(int, int)` (auto-detecting `"AR"` vs `"VR"` from active scene name) and `SaveAndSyncScore(int, int, string modeOverride)`.
 - **Session Data Model**:
   ```json
   {
@@ -268,22 +278,30 @@ CoalMineVR/
 
 | Subsystem | Completed Feature | Verification Status |
 |---|---|---|
-| **Main Menu** | Industrial Mine Dispatch Console v3 styling (brushed steel, yellow accents, safe-area layout) | Verified in Unity Editor & Android Build |
+| **Main Menu** | Obsidian Glass & Precision Telemetry v6 UI, editable Trainee ID pill (`CMVR_TraineeId`), and Server Config modal (`CMVR_BackendUrl`) | Verified in Unity Editor & Android Build |
 | **Main Menu** | Dynamic modal dialogs for VR scenario selection & AR marker walk option | Fully functional |
 | **AR Mode** | 6 Image Target tracking (`Helmet`, `Mask`, `Danger`, `Roof`, `Escape`, `GasDetector`) | Verified on physical device (Galaxy S24 FE) |
 | **AR Mode** | Animated 3D holographic Multi-Gas Detector with oscillating LCD & LED | Fully functional |
 | **AR Mode** | Shuffled DGMS quiz engine, scoring logic, procedural audio feedback & haptics | Fully functional |
 | **AR Mode** | Slide-out gear inspection checklist and final completion certificate modal | Fully functional |
-| **VR Mode** | Zero-asset procedural mine generation (tunnels, timber sets, rails, particulate dust) | Fully functional |
+| **VR Mode** | Hyper-real procedural cave architecture (`CmvrCaveKit.Tunnel` v6, normal/metallic maps, 5500 K swaying cap lamp) | Fully functional |
 | **VR Mode** | Scenario 1: Roof sounding test, cave-in tremor, toxic gas blackout, self-rescuer sprint | Fully functional |
-| **VR Mode** | Smoke Maze: Zero-visibility coal dust storm, retro-reflective chevrons, air gauge | Fully functional |
+| **VR Mode** | Smoke Maze v3: 4-layer volumetric coal dust, heartbeat vignette/audio (60–140 bpm), 3D retro-reflective escape boards, Obsidian-glass HUD | Fully functional |
 | **VR Mode** | Cap-lamp navigation, T-junction airway choice, shaft cage evacuation & DGMS debrief | Fully functional |
 | **VR Mode** | Dual control mode: Virtual on-screen joystick/gyro look OR physical AR marker walk | Fully functional |
-| **VR Mode** | Scenario 2: Galvanometer circuit test, sentry roadblocks, firing key, misfire cooldown | Fully functional |
-| **Data Layer**| Offline-first local JSON storage (`offline_scores.json`) & background HTTP sync | Fully functional |
+| **VR Mode** | Scenario 2 v2: Live-jitter galvanometer, sentry roadblocks, firing key, misfire cooldown, Android waveform haptics, `S02_BLASTING` sync | Fully functional |
+| **Data Layer**| Offline-first persistent sync queue (`offline_queue.jsonl` + `offline_scores.json`) with startup/post-session auto-flush & manual retry | Fully functional |
 | **Backend** | Express 5 + Mongoose REST API (`/health`, `/api/sessions`, `/api/dashboard/results`) | Tested & operational |
 | **Dashboard** | React 19 + Vite + Tailwind + Recharts supervisory telemetry portal with filters | Fully functional with live API & demo fallback |
+| **Docs** | Added `TrainerDashboard/context.md` and `scenario2.md` technical documentation | Up to date |
 | **Build** | Compiled Android APK (`Builds/CoalMineVR-Test.apk`, 47.8 MB) | Build generated successfully |
+
+---
+
+### Recent Changelog (Dec 2026)
+- **2026-12-06 (`9b041f7c`)**: Verified end-to-end running, tuned AR marker speed, upgraded `BackendSync.cs` with `offline_queue.jsonl` auto-flush and `CMVR_TraineeId`/`CMVR_BackendUrl` support, updated `BlastingSimulationManager.cs` (v2), `MainMenuController.cs`, `MineSimulationManager.cs`, and `SmokeMazeController.cs`, and added `TrainerDashboard/context.md` and `scenario2.md`.
+- **2026-12-09 (`8e6251a4`, `f6add9ce`)**: Upgraded UI/UX and theme across the app — `MainMenuController.cs` v6 ("Obsidian Glass & Precision Telemetry"), `MineSimulationManager.cs` v6 (hyper-real vertex-displaced cave architecture, normal/metallic maps, detailed props), `SmokeMazeController.cs` v3 (4-layer volumetric coal dust, heartbeat vignette/audio, 3D retro-reflective escape boards), and `BlastingSimulationManager.cs` / `VRMode.unity` / image library refinements.
+- **2026-12-10 (Working Tree)**: Uncommitted updates to `Assets/ARImages/MineAnchorMarker.png` (and `.meta`) and `Assets/Settings/MineAnchorMarkerLibrary.asset`.
 
 ---
 
@@ -291,9 +309,7 @@ CoalMineVR/
 
 | Priority | Feature / Task | Current Status | Description & Recommended Next Steps |
 |---|---|---|---|
-| **High** | **In-App Trainee Identification** | Partially hardcoded (`EMP-1042` / random) | Add an input field on the Main Menu allowing trainees to enter their actual Mining Employee ID or badge number prior to launching drills. |
-| **High** | **Automated Offline Sync Queue Replay** | Append-only offline log | Implement an automated background routine in `BackendSync.cs` that reads stored records from `offline_scores.json` and flushes unsent records when connectivity is restored. |
-| **Medium** | **In-App Backend IP Configuration** | Hardcoded/Inspector `localhost` URL | Provide a settings modal on the Main Menu where the trainer can type the local PC Wi-Fi IP (e.g. `http://192.168.1.5:3000`) without recompiling the app. |
+| **Medium** | **Scenario-Level Tracking in Backend & Dashboard** | Unity sends `mode` (`AR`/`VR`) only | Add an optional `scenario` field (e.g. `S01_EVAC`, `S02_BLASTING`) to `TrainerDashboard/server.js` `sessionSchema`, `BackendSync.SessionData`, and `App.jsx` table/filters. |
 | **Medium** | **Stereoscopic VR Mode (Google Cardboard / Mobile VR Headset)** | Monoscopic phone look | Add a dual-viewport split-screen stereoscopic camera option for phone-holder VR headsets. |
 | **Medium** | **Additional Hazard Scenarios** | 2 Scenarios Completed | Implement Scenario 3: *Underground Inundation / Water Inrush* and Scenario 4: *Conveyor Belt Friction Fire*. |
 | **Low** | **Production Deployment & Dockerization** | Local development | Add `Dockerfile` and `docker-compose.yml` to bundle MongoDB, Express API, and the React frontend for automated one-click cloud deployment. |

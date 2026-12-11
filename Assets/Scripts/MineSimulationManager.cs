@@ -291,8 +291,10 @@ public class MineSimulationManager : MonoBehaviour
     private GameObject arRigRoot;   // "ARCameraRig" (XROrigin) - destroyed on fallback
     private GameObject arSessionGO; // "ARSession" - destroyed on fallback
     private ARSession arSession;
-    private GameObject arScanOverlay; // full-screen scanning UI
+    private GameObject arScanOverlay; // transparent viewfinder overlay
+    private RectTransform arScanSafeRT;
     private TextMeshProUGUI arScanStatus;
+    private string lastARScanDiag;
     private XROrigin arOrigin;
     private ARTrackedImageManager arImageManager;
     private Camera arCamera;
@@ -305,6 +307,9 @@ public class MineSimulationManager : MonoBehaviour
     private bool arSavedFog;
     private UnityEngine.Rendering.AmbientMode arSavedAmbientMode;
     private Color arSavedAmbient;
+    private Color arSavedAmbientSky;
+    private Color arSavedAmbientEquator;
+    private Color arSavedAmbientGround;
     private bool arEnvSaved;        // fog/ambient snapshot taken before AR overrides them
 
     // Textures / materials / sprites
@@ -476,13 +481,20 @@ public class MineSimulationManager : MonoBehaviour
 
         SetPhase(Phase.ShiftWalkIn);
         SetObjective("Walk the intake drift. Stop at the barrier tape and SOUND THE ROOF before advancing.");
-        StartCoroutine(FadeFrom(Color.black, 1.6f));
-        ShowToast("SHIFT START  -  INTAKE DRIFT 3", 3f);
 
         if (arMarkerMode)
         {
+            if (envRoot != null) envRoot.gameObject.SetActive(false);
+            if (safeRoot != null) safeRoot.gameObject.SetActive(false);
+            if (vignette != null) vignette.gameObject.SetActive(false);
+            if (dustMotes != null) dustMotes.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
             BuildARScanOverlay();
             StartCoroutine(ARAnchorRoutine());
+        }
+        else
+        {
+            StartCoroutine(FadeFrom(Color.black, 1.6f));
+            ShowToast("SHIFT START  -  INTAKE DRIFT 3", 3f);
         }
     }
 
@@ -601,8 +613,8 @@ public class MineSimulationManager : MonoBehaviour
     // =====================================================================================
     //  AR MARKER MODE  (AR Foundation 6 + ARCore image tracking, everything built at runtime)
     // =====================================================================================
-    // Full-screen scanning overlay: dim scrim + instruction card + SKIP button.
-    // Uses the same procedural uGUI toolkit as the rest of the drill (zero assets).
+    // Clear camera viewfinder overlay: top diagnostic banner + transparent corner-bracket
+    // reticle + bottom START WITHOUT MARKER button. No full-screen scrim or center card.
     void BuildARScanOverlay()
     {
         if (canvas == null) return; // BuildHUD must have run first
@@ -610,34 +622,93 @@ public class MineSimulationManager : MonoBehaviour
         Stretch(rt);
         arScanOverlay = rt.gameObject;
 
-        Image scrim = UIImage(rt, null, new Color(0f, 0f, 0f, 0.72f), true);
-        Button scrimBtn = rt.gameObject.AddComponent<Button>();
-        scrimBtn.transition = Selectable.Transition.None;
-        scrimBtn.targetGraphic = scrim;
+        arScanSafeRT = UIRect("ARScanSafeArea", rt, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+        ApplyARScanSafeArea();
 
-        RectTransform card = UIPanel("Card", rt, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 20f), new Vector2(900f, 560f), UIPanelSolid, true);
-        Accent(card, UIAmber, 8f);
+        // Top compact diagnostic banner
+        RectTransform banner = UIPanel("ScanBanner", arScanSafeRT, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -20f), new Vector2(940f, 152f), UIPanelBg, false);
+        Accent(banner, UIAmber, 6f);
 
-        UIText("Title", card, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(840f, 54f),
-               "AR MARKER ANCHORING", 36f, UIAmber, TextAlignmentOptions.Center, FontStyles.Bold);
+        string targetLabel = string.IsNullOrEmpty(arMarkerImageName) ? "MineAnchorMarker" : arMarkerImageName;
+        UIText("ScanTitle", banner, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -14f), new Vector2(880f, 40f),
+               "SCAN FLOOR MARKER: " + targetLabel, 29f, UIAmber, TextAlignmentOptions.Left, FontStyles.Bold);
 
-        UIText("Body", card, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -92f), new Vector2(840f, 280f),
-               "Point the camera at the floor marker (MineAnchorMarker) until it is detected.\n\n" +
-               "Print the marker at " + arMarkerWidthMeters.ToString("0.00") + " m wide and lay it flat on the floor in an open area.\n\n" +
-               "Once detected, the mine tunnel is anchored to the marker - walk around to explore it in your room.",
-               25f, UITextCol, TextAlignmentOptions.TopLeft);
+        arScanStatus = UIText("ScanStatus", banner, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -60f), new Vector2(880f, 38f),
+                              "AR: Initializing...", 22f, UITextCol, TextAlignmentOptions.Left, FontStyles.Bold);
 
-        arScanStatus = UIText("Status", card, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 152f), new Vector2(840f, 40f),
-                              "Starting AR camera...", 23f, UIMuted, TextAlignmentOptions.Center, FontStyles.Bold);
+        UIText("ScanHint", banner, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -104f), new Vector2(880f, 32f),
+               "Place printed " + arMarkerWidthMeters.ToString("0.00") + " m marker flat on the floor and frame it below",
+               19f, UIMuted, TextAlignmentOptions.Left);
 
-        Button skip = UIButton("SkipButton", card, new Vector2(0.5f, 0f), new Vector2(0f, 30f), new Vector2(560f, 110f),
-                               "START WITHOUT MARKER", new Color(0.40f, 0.14f, 0.14f, 1f), 26f, out _);
+        // Center transparent corner-bracket viewfinder reticle (non-blocking)
+        RectTransform reticle = UIRect("ARViewfinder", arScanSafeRT, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(440f, 440f));
+        Color bracketCol = new Color(UIAmber.r, UIAmber.g, UIAmber.b, 0.92f);
+        AddViewfinderBracket(reticle, new Vector2(0f, 1f), 1f, -1f, bracketCol);   // top-left
+        AddViewfinderBracket(reticle, new Vector2(1f, 1f), -1f, -1f, bracketCol);  // top-right
+        AddViewfinderBracket(reticle, new Vector2(0f, 0f), 1f, 1f, bracketCol);    // bottom-left
+        AddViewfinderBracket(reticle, new Vector2(1f, 0f), -1f, 1f, bracketCol);   // bottom-right
+
+        RectTransform capPill = UIPanel("FrameHintPill", arScanSafeRT, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, -262f), new Vector2(460f, 48f), UIPanelBg, false);
+        UIText("FrameHintText", capPill, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(430f, 38f),
+               "ALIGN MARKER INSIDE FRAME", 20f, UIAmber, TextAlignmentOptions.Center, FontStyles.Bold);
+
+        // Bottom compact fallback button (>= 110 px tall)
+        Button skip = UIButton("SkipButton", arScanSafeRT, new Vector2(0.5f, 0f), new Vector2(0f, 84f), new Vector2(560f, 114f),
+                               "START WITHOUT MARKER", new Color(0.40f, 0.14f, 0.14f, 0.94f), 26f, out _);
         skip.onClick.AddListener(SkipARMarker);
+    }
+
+    void AddViewfinderBracket(Transform parent, Vector2 corner, float sx, float sy, Color color)
+    {
+        const float len = 76f;
+        const float thick = 8f;
+        RectTransform h = UIRect("BracketH", parent, corner, corner, new Vector2(sx * (len * 0.5f), sy * (thick * 0.5f)), new Vector2(len, thick));
+        UIImage(h, null, color, false);
+        RectTransform v = UIRect("BracketV", parent, corner, corner, new Vector2(sx * (thick * 0.5f), sy * (len * 0.5f)), new Vector2(thick, len));
+        UIImage(v, null, color, false);
+    }
+
+    void ApplyARScanSafeArea()
+    {
+        if (arScanSafeRT == null) return;
+        Rect sa = Screen.safeArea;
+        int w = Screen.width, h = Screen.height;
+        if (w <= 0 || h <= 0) { Stretch(arScanSafeRT); return; }
+        arScanSafeRT.anchorMin = new Vector2(sa.xMin / w, sa.yMin / h);
+        arScanSafeRT.anchorMax = new Vector2(sa.xMax / w, sa.yMax / h);
+        arScanSafeRT.offsetMin = Vector2.zero;
+        arScanSafeRT.offsetMax = Vector2.zero;
     }
 
     void SetARScanStatus(string msg)
     {
+        lastARScanDiag = msg;
         if (arScanStatus != null) arScanStatus.text = msg;
+    }
+
+    void UpdateARScanDiagnostics()
+    {
+        if (arScanStatus == null) return;
+        int libCount = (arImageManager != null && arImageManager.referenceLibrary != null)
+            ? arImageManager.referenceLibrary.count
+            : 0;
+        string targetName = string.IsNullOrEmpty(arMarkerImageName) ? "MineAnchorMarker" : arMarkerImageName;
+        string targetState = "Searching";
+
+        if (arImageManager != null)
+        {
+            foreach (ARTrackedImage img in arImageManager.trackables)
+            {
+                if (IsMarkerImage(img))
+                {
+                    targetState = img.trackingState.ToString();
+                    break;
+                }
+            }
+        }
+
+        string diag = "AR: " + ARSession.state + " | Lib: " + libCount + " | Target: " + targetName + " (" + targetState + ")";
+        if (diag != lastARScanDiag) SetARScanStatus(diag);
     }
 
     // Trainee gave up on the marker (or tapped SKIP): restore everything and run classic mode.
@@ -648,14 +719,50 @@ public class MineSimulationManager : MonoBehaviour
         FallbackToNoMarker("Marker skipped by the trainee.");
     }
 
-    // Waits for AR support + the first locked marker detection, then anchors MineEnvironment.
-    // ARSession.CheckAvailability()/Install() are static coroutines; ARSession.state is static too,
-    // so this works before (and without) any ARSession instance existing.
+    // Checks camera permission, AR support + Ready state, builds the AR rig, and polls/listens
+    // for the first locked MineAnchorMarker detection before anchoring MineEnvironment.
     IEnumerator ARAnchorRoutine()
     {
+        SetARScanStatus("Checking camera permission...");
+        yield return null; // let the viewfinder render one frame before permission / AR checks
+        if (arScanSkipped) yield break;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Camera))
+        {
+            SetARScanStatus("Requesting Android camera permission...");
+            UnityEngine.Android.Permission.RequestUserPermission(UnityEngine.Android.Permission.Camera);
+            float permWait = 0f;
+            bool lostFocus = false;
+            float focusReturnTimer = -1f;
+            while (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Camera) && !arScanSkipped && permWait < 20f)
+            {
+                if (!Application.isFocused)
+                {
+                    lostFocus = true;
+                    focusReturnTimer = -1f;
+                }
+                else if (lostFocus)
+                {
+                    if (focusReturnTimer < 0f) focusReturnTimer = 0f;
+                    focusReturnTimer += Time.unscaledDeltaTime;
+                    if (focusReturnTimer >= 0.35f) break; // user closed system permission dialog without granting
+                }
+                permWait += Time.unscaledDeltaTime;
+                yield return null;
+            }
+            if (arScanSkipped) yield break;
+            if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(UnityEngine.Android.Permission.Camera))
+            {
+                FallbackToNoMarker("Camera permission denied.");
+                yield break;
+            }
+        }
+#endif
+
         SetARScanStatus("Checking AR support...");
-        yield return null; // let the UI render one frame before the (possibly slow) check
         yield return ARSession.CheckAvailability();
+        if (arScanSkipped) yield break;
 
         if (ARSession.state == ARSessionState.Unsupported)
         {
@@ -667,11 +774,25 @@ public class MineSimulationManager : MonoBehaviour
         {
             SetARScanStatus("Installing AR support...");
             yield return ARSession.Install();
+            if (arScanSkipped) yield break;
         }
 
         if (ARSession.state == ARSessionState.Unsupported || ARSession.state == ARSessionState.NeedsInstall)
         {
             FallbackToNoMarker("AR support unavailable on this device.");
+            yield break;
+        }
+
+        float readyWait = 0f;
+        while (ARSession.state < ARSessionState.Ready && !arScanSkipped && readyWait < 5f)
+        {
+            readyWait += Time.unscaledDeltaTime;
+            yield return null;
+        }
+        if (arScanSkipped) yield break;
+        if (ARSession.state < ARSessionState.Ready)
+        {
+            FallbackToNoMarker("ARSession did not become ready.");
             yield break;
         }
 
@@ -681,14 +802,23 @@ public class MineSimulationManager : MonoBehaviour
             yield break;
         }
 
-        // Give the tracked-image manager a few seconds to start producing images.
-        SetARScanStatus("Looking for the marker...");
+        // Poll trackables as a safety net alongside trackablesChanged and update live diagnostics.
+        UpdateARScanDiagnostics();
         float scan = 0f;
         while (!arAnchored && !arScanSkipped && scan < 60f)
         {
+            if (arImageManager != null && arImageManager.enabled)
+            {
+                foreach (ARTrackedImage img in arImageManager.trackables)
+                {
+                    TryAnchorMine(img);
+                    if (arAnchored) break;
+                }
+            }
+            if (arAnchored || arScanSkipped) break;
+
+            UpdateARScanDiagnostics();
             scan += Time.deltaTime;
-            if (scan > 6f) SetARScanStatus("Still looking - hold the marker flat and steady in view.");
-            else if (scan > 3f) SetARScanStatus("Scanning... point steadily at the marker.");
             yield return null;
         }
 
@@ -697,12 +827,11 @@ public class MineSimulationManager : MonoBehaviour
     }
 
     // Creates ARSession + ARInputManager + XROrigin + TrackedPoseDriver + ARCameraManager/
-    // ARCameraBackground + ARTrackedImageManager entirely from code (the VRMode scene has none).
+    // ARCameraBackground + ARTrackedImageManager (on arRigRoot) entirely from code.
     bool TryBuildARRig()
     {
         if (arRigBuilt) return true;
 
-        GameObject imgGO = null;
         try
         {
             // --- ARSession + ARInputManager -------------------------------------------------
@@ -710,9 +839,11 @@ public class MineSimulationManager : MonoBehaviour
             arSession = arSessionGO.AddComponent<ARSession>();
             arSessionGO.AddComponent<ARInputManager>();
 
-            // --- XROrigin + camera ----------------------------------------------------------
-            // Build the whole rig on an INACTIVE GameObject so XROrigin.Awake() only runs after
-            // we've wired the camera + floor offset (otherwise Awake grabs Camera.main and warns).
+            // --- XROrigin + camera + ARTrackedImageManager on arRigRoot ---------------------
+            // Build the whole rig on an INACTIVE GameObject so XROrigin.Awake() and
+            // ARTrackedImageManager.OnEnable() only run after camera + library are wired.
+            // Attaching ARTrackedImageManager directly on arRigRoot avoids spawning a duplicate
+            // XROrigin (since ARTrackedImageManager has [RequireComponent(typeof(XROrigin))]).
             arRigRoot = new GameObject("ARCameraRig");
             arRigRoot.SetActive(false);
 
@@ -732,7 +863,7 @@ public class MineSimulationManager : MonoBehaviour
             arCamera.transform.localRotation = Quaternion.identity;
             arCamera.transform.localScale = Vector3.one;
 
-            // Input System TrackedPoseDriver drives the camera from <XRHMD>/centerEye...
+            // Input System TrackedPoseDriver drives the camera from <HandheldARInputDevice>...
             TrackedPoseDriver poseDriver = arCamera.gameObject.GetComponent<TrackedPoseDriver>();
             if (poseDriver == null) poseDriver = arCamera.gameObject.AddComponent<TrackedPoseDriver>();
             poseDriver.positionInput = new InputActionProperty(new InputAction(binding: "<HandheldARInputDevice>/devicePosition"));
@@ -749,12 +880,9 @@ public class MineSimulationManager : MonoBehaviour
             arCamera.backgroundColor = Color.black;
             arCamera.nearClipPlane = 0.03f; // closer clip so nearby tunnel geometry isn't cut
 
-            // --- ARTrackedImageManager (also built inactive, configured, then activated) -----
-            imgGO = new GameObject("ARTrackedImageManager");
-            imgGO.transform.SetParent(arRigRoot.transform, false);
-            imgGO.SetActive(false);
-            arImageManager = imgGO.AddComponent<ARTrackedImageManager>();
-            RuntimeReferenceImageLibrary markerLib = SetupMarkerLibrary();
+            // Attach ARTrackedImageManager directly onto arRigRoot (same GameObject as arOrigin).
+            arImageManager = arRigRoot.AddComponent<ARTrackedImageManager>();
+            IReferenceImageLibrary markerLib = SetupMarkerLibrary();
             if (markerLib == null)
             {
                 FallbackToNoMarker("No marker library or texture configured.");
@@ -764,15 +892,14 @@ public class MineSimulationManager : MonoBehaviour
             arImageManager.requestedMaxNumberOfMovingImages = 1;
             arImageManager.trackedImagePrefab = null; // we react via trackablesChanged, not a prefab
 
-            // Everything is wired: activate the rig (XROrigin.Awake now sees a correct camera).
+            // Everything is wired: activate the rig (XROrigin.Awake & ARTrackedImageManager.OnEnable run now).
             arRigRoot.SetActive(true);
-            imgGO.SetActive(true);
 
             SubscribeAR();
 
             arRigBuilt = true;
-            SetARScanStatus("Move the phone slowly over the marker.");
-            Debug.Log("[MineSimulationManager] AR rig built. Waiting for marker '" + arMarkerImageName + "'.");
+            UpdateARScanDiagnostics();
+            Debug.Log("[MineSimulationManager] AR rig built on single XROrigin. Waiting for marker '" + arMarkerImageName + "'.");
             return true;
         }
         catch (System.Exception e)
@@ -783,18 +910,19 @@ public class MineSimulationManager : MonoBehaviour
         }
     }
 
-    // Returns the reference library to use: Inspector-assigned, Resources lookup, or a
-    // runtime library built from arMarkerTexture via ScheduleAddImageWithValidationJob.
-    RuntimeReferenceImageLibrary SetupMarkerLibrary()
+    // Returns the reference library to use: Inspector-assigned XRReferenceImageLibrary or
+    // Resources/MineAnchorMarkerLibrary assigned directly before enabling arRigRoot; otherwise
+    // creates a MutableRuntimeReferenceImageLibrary from arMarkerTexture once ARSession >= Ready.
+    IReferenceImageLibrary SetupMarkerLibrary()
     {
         try
         {
             if (arMarkerLibrary != null)
-                return arImageManager.CreateRuntimeLibrary(arMarkerLibrary);
+                return arMarkerLibrary;
 
             XRReferenceImageLibrary fromResources = Resources.Load<XRReferenceImageLibrary>("MineAnchorMarkerLibrary");
             if (fromResources != null)
-                return arImageManager.CreateRuntimeLibrary(fromResources);
+                return fromResources;
 
             if (arMarkerTexture != null)
             {
@@ -808,7 +936,8 @@ public class MineSimulationManager : MonoBehaviour
                 // (ARCore's ARCoreImageDatabase is mutable); guard the cast for other providers.
                 if (runtimeLib is MutableRuntimeReferenceImageLibrary mutableLib)
                 {
-                    mutableLib.ScheduleAddImageWithValidationJob(arMarkerTexture, arMarkerImageName, arMarkerWidthMeters);
+                    string imgName = string.IsNullOrEmpty(arMarkerImageName) ? "MineAnchorMarker" : arMarkerImageName;
+                    mutableLib.ScheduleAddImageWithValidationJob(arMarkerTexture, imgName, arMarkerWidthMeters);
                     return runtimeLib;
                 }
                 Debug.LogWarning("[MineSimulationManager] Runtime image library is not mutable on this provider.");
@@ -842,18 +971,17 @@ public class MineSimulationManager : MonoBehaviour
 
     bool IsMarkerImage(ARTrackedImage img)
     {
-        if (img == null) return false;
+        if (img == null || string.IsNullOrEmpty(arMarkerImageName)) return false;
         string n = img.referenceImage.name;
         if (string.IsNullOrEmpty(n)) return false;
-        return string.Equals(n, arMarkerImageName, System.StringComparison.OrdinalIgnoreCase) ||
-               n.IndexOf(arMarkerImageName, System.StringComparison.OrdinalIgnoreCase) >= 0;
+        return string.Equals(n.Trim(), arMarkerImageName.Trim(), System.StringComparison.OrdinalIgnoreCase);
     }
 
     void TryAnchorMine(ARTrackedImage img)
     {
         if (arAnchored || img == null) return;
         if (!IsMarkerImage(img)) return;
-        if (img.trackingState == TrackingState.None) return; // not localized yet
+        if (img.trackingState != TrackingState.Tracking) return; // ignore None / unlocalized Limited poses
         AnchorMineToMarker(img);
     }
 
@@ -874,6 +1002,9 @@ public class MineSimulationManager : MonoBehaviour
             arSavedFogDensity = RenderSettings.fogDensity;
             arSavedAmbientMode = RenderSettings.ambientMode;
             arSavedAmbient = RenderSettings.ambientLight;
+            arSavedAmbientSky = RenderSettings.ambientSkyColor;
+            arSavedAmbientEquator = RenderSettings.ambientEquatorColor;
+            arSavedAmbientGround = RenderSettings.ambientGroundColor;
             arEnvSaved = true;
         }
 
@@ -906,21 +1037,27 @@ public class MineSimulationManager : MonoBehaviour
         envRoot.localPosition = -(floorStart * arMineScale);
         envRoot.localRotation = Quaternion.identity;
         envRoot.localScale = Vector3.one * arMineScale;
+        envRoot.gameObject.SetActive(true);
 
         arAnchored = true;
 
         // Freeze the anchor against marker jitter once locked.
         if (arImageManager != null) arImageManager.enabled = false;
 
-        // Re-assert the mine atmosphere (AR keeps rendering; fog sells the depth).
+        // Preserve v6 Trilight sky/equator/ground lighting + ExponentialSquared fog.
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.ExponentialSquared;
-        RenderSettings.fogColor = new Color(0.035f, 0.03f, 0.025f);
-        RenderSettings.fogDensity = 0.05f;
-        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-        RenderSettings.ambientLight = new Color(0.13f, 0.12f, 0.105f);
+        RenderSettings.fogColor = new Color(0.03f, 0.026f, 0.021f);
+        RenderSettings.fogDensity = 0.055f;
+        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.135f, 0.122f, 0.105f);
+        RenderSettings.ambientEquatorColor = new Color(0.11f, 0.1f, 0.088f);
+        RenderSettings.ambientGroundColor = new Color(0.06f, 0.055f, 0.05f);
 
         if (arScanOverlay != null) arScanOverlay.SetActive(false);
+        if (safeRoot != null) safeRoot.gameObject.SetActive(true);
+        if (vignette != null) vignette.gameObject.SetActive(true);
+        if (dustMotes != null) dustMotes.Play(true);
 
         // Seed basePos from the live camera pose so triggers/focus start in the right spot.
         // (The camera itself is NOT teleported - the TrackedPoseDriver owns its pose; the
@@ -936,6 +1073,9 @@ public class MineSimulationManager : MonoBehaviour
         }
         yaw = markerFwd.sqrMagnitude > 0f ? Mathf.Atan2(markerFwd.x, markerFwd.z) * Mathf.Rad2Deg : yaw;
 
+        Play(clipPass, 0.9f);
+        Buzz(Haptic.Confirm);
+        ShowToast("MINE ANCHORED TO MARKER", 3f, UIGreen);
         Debug.Log("[MineSimulationManager] Mine anchored to marker at " + markerPos + " (scale " + arMineScale + ").");
     }
 
@@ -947,10 +1087,10 @@ public class MineSimulationManager : MonoBehaviour
         // While the cage/evacuation cinematics drive basePos, don't fight them.
         if (cageEntered || phase == Phase.Evacuation || phase == Phase.Debrief) return;
 
-        // Joystick fallback slides the anchored world instead of moving the player.
+        // Joystick fallback slides the anchored world smoothly without snapping back.
         if (arWorldDrift.sqrMagnitude > 1e-8f && arAnchor != null)
         {
-            arAnchor.position = arAnchorHomePos + arWorldDrift;
+            arAnchor.position += arWorldDrift;
             arWorldDrift = Vector3.zero;
         }
 
@@ -1013,10 +1153,13 @@ public class MineSimulationManager : MonoBehaviour
             RenderSettings.fogDensity = arSavedFogDensity;
             RenderSettings.ambientMode = arSavedAmbientMode;
             RenderSettings.ambientLight = arSavedAmbient;
+            RenderSettings.ambientSkyColor = arSavedAmbientSky;
+            RenderSettings.ambientEquatorColor = arSavedAmbientEquator;
+            RenderSettings.ambientGroundColor = arSavedAmbientGround;
             arEnvSaved = false;
         }
 
-        // Reset mine-space placement.
+        // Reset mine-space placement and re-enable classic world/HUD.
         arAnchored = false;
         if (envRoot != null)
         {
@@ -1024,6 +1167,7 @@ public class MineSimulationManager : MonoBehaviour
             envRoot.localPosition = Vector3.zero;
             envRoot.localRotation = Quaternion.identity;
             envRoot.localScale = Vector3.one;
+            envRoot.gameObject.SetActive(true);
         }
 
         // Restore camera to classic mode: solid dark clear, no AR feed.
@@ -1035,6 +1179,10 @@ public class MineSimulationManager : MonoBehaviour
         }
 
         if (arScanOverlay != null) arScanOverlay.SetActive(false);
+        if (safeRoot != null) safeRoot.gameObject.SetActive(true);
+        if (vignette != null) vignette.gameObject.SetActive(true);
+        if (dustMotes != null) dustMotes.Play(true);
+
         arRigBuilt = false;
         arMarkerMode = false; // fully back to classic mode
 
@@ -2568,6 +2716,7 @@ public class MineSimulationManager : MonoBehaviour
         safeRoot.anchorMax = new Vector2(sa.xMax / scr.x, sa.yMax / scr.y);
         safeRoot.offsetMin = Vector2.zero;
         safeRoot.offsetMax = Vector2.zero;
+        ApplyARScanSafeArea();
 
         bool isPortrait = scr.x < scr.y;
         if (isPortrait)
